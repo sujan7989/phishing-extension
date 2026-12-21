@@ -2,8 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>PhishGuard — Dashboard</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PhishGuard — Dashboard &amp; Settings</title>
   <link rel="icon" href="icons/icon32.png" type="image/png" />
   <script src="chart.umd.min.js" defer></script>
   <style>
@@ -14,11 +14,10 @@
       background: #f0f2ff;
       color: #222;
       min-height: 100vh;
-      transition: background 0.3s, color 0.3s;
+      transition: background 0.25s, color 0.25s;
     }
-    body.dark { background: #141414; color: #e0e0e0; }
+    body.dark { background: #14161a; color: #e4e7ec; }
 
-    /* ── Top bar ── */
     .topbar {
       background: linear-gradient(135deg, #1a237e, #1565c0);
       color: #fff;
@@ -30,89 +29,105 @@
       flex-wrap: wrap;
     }
     .topbar-left { display: flex; align-items: center; gap: 12px; }
+    .topbar-left img { width: 34px; height: 34px; border-radius: 7px; }
     .topbar h1 { font-size: 18px; font-weight: 700; }
-    .topbar p  { font-size: 12px; opacity: 0.75; margin-top: 2px; }
+    .topbar p { font-size: 12px; opacity: 0.8; margin-top: 2px; }
     .topbar-right { display: flex; gap: 8px; }
     .tb-btn {
       padding: 7px 14px; border: none; border-radius: 7px;
       font-size: 13px; font-weight: 600; cursor: pointer;
-      background: rgba(255,255,255,0.15); color: #fff;
-      transition: background 0.2s;
+      background: rgba(255,255,255,0.16); color: #fff;
     }
     .tb-btn:hover { background: rgba(255,255,255,0.28); }
 
-    /* ── Page wrapper ── */
-    .page { max-width: 1100px; margin: 0 auto; padding: 24px 20px; }
+    .page { max-width: 1120px; margin: 0 auto; padding: 24px 20px; }
 
-    /* ── Stats grid ── */
     .stats-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
       gap: 14px;
-      margin-bottom: 24px;
+      margin-bottom: 22px;
     }
     .stat-card {
       background: #fff;
       border-radius: 12px;
       padding: 18px 16px;
       text-align: center;
-      box-shadow: 0 2px 10px rgba(0,0,0,0.07);
-      transition: transform 0.2s, background 0.3s;
+      box-shadow: 0 2px 10px rgba(0,0,0,0.06);
     }
-    body.dark .stat-card { background: #1e1e1e; box-shadow: 0 2px 10px rgba(0,0,0,0.3); }
-    .stat-card:hover { transform: translateY(-2px); }
-    .stat-card .num { font-size: 32px; font-weight: 800; color: #1a237e; }
+    body.dark .stat-card { background: #1e2128; }
+    .stat-card .num { font-size: 30px; font-weight: 800; color: #1a237e; }
     body.dark .stat-card .num { color: #90caf9; }
-    .stat-card .lbl { font-size: 12px; color: #888; margin-top: 4px; text-transform: uppercase; letter-spacing: 0.4px; }
+    .stat-card .lbl { font-size: 11px; color: #888; margin-top: 4px; text-transform: uppercase; letter-spacing: 0.4px; }
     .stat-card.danger .num { color: #c62828; }
-    .stat-card.warn   .num { color: #f57c00; }
-    .stat-card.safe   .num { color: #2e7d32; }
+    .stat-card.warn .num { color: #f57c00; }
+    .stat-card.safe .num { color: #2e7d32; }
 
-    /* ── Charts row ── */
     .charts-row {
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: 16px;
-      margin-bottom: 24px;
+      margin-bottom: 22px;
     }
-    @media (max-width: 700px) { .charts-row { grid-template-columns: 1fr; } }
+    @media (max-width: 720px) { .charts-row { grid-template-columns: 1fr; } }
 
-    .chart-card {
+    .panel {
       background: #fff;
       border-radius: 12px;
-      padding: 18px;
-      box-shadow: 0 2px 10px rgba(0,0,0,0.07);
-      transition: background 0.3s;
+      padding: 18px 20px;
+      box-shadow: 0 2px 10px rgba(0,0,0,0.06);
+      margin-bottom: 22px;
     }
-    body.dark .chart-card { background: #1e1e1e; }
-    .chart-card h3 { font-size: 14px; font-weight: 700; color: #1a237e; margin-bottom: 12px; }
-    body.dark .chart-card h3 { color: #90caf9; }
+    body.dark .panel { background: #1e2128; }
+    .panel h3 { font-size: 15px; font-weight: 700; color: #1a237e; margin-bottom: 12px; }
+    body.dark .panel h3 { color: #90caf9; }
     canvas { max-height: 220px; }
 
-    /* ── Top domains ── */
-    .top-domains {
-      background: #fff;
-      border-radius: 12px;
-      padding: 18px;
-      box-shadow: 0 2px 10px rgba(0,0,0,0.07);
-      margin-bottom: 24px;
-      transition: background 0.3s;
-    }
-    body.dark .top-domains { background: #1e1e1e; }
-    .top-domains h3 { font-size: 14px; font-weight: 700; color: #1a237e; margin-bottom: 12px; }
-    body.dark .top-domains h3 { color: #90caf9; }
     .domain-row {
       display: flex; align-items: center; gap: 10px;
       padding: 7px 0; border-bottom: 1px solid #f0f0f0; font-size: 13px;
     }
-    body.dark .domain-row { border-color: #333; }
+    body.dark .domain-row { border-color: #2f333d; }
     .domain-row:last-child { border-bottom: none; }
+    .domain-name { min-width: 180px; max-width: 260px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .domain-bar-wrap { flex: 1; background: #eee; border-radius: 6px; height: 8px; overflow: hidden; }
-    body.dark .domain-bar-wrap { background: #333; }
+    body.dark .domain-bar-wrap { background: #333842; }
     .domain-bar { height: 100%; border-radius: 6px; background: #c62828; }
-    .domain-count { font-weight: 700; color: #c62828; min-width: 24px; text-align: right; }
+    .domain-count { font-weight: 700; color: #c62828; min-width: 26px; text-align: right; }
 
-    /* ── Controls ── */
+    .two-col {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      margin-bottom: 22px;
+    }
+    @media (max-width: 780px) { .two-col { grid-template-columns: 1fr; } }
+
+    .setting-row {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 8px 0; border-bottom: 1px solid #f0f0f0; font-size: 13px; gap: 12px;
+    }
+    body.dark .setting-row { border-color: #2f333d; }
+    .setting-row:last-child { border-bottom: none; }
+    .setting-col { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; font-size: 13px; }
+    .text-input {
+      padding: 7px 10px; border: 1px solid #c5cae9; border-radius: 7px;
+      font-size: 13px; outline: none; background: #fff; color: #222; width: 100%;
+    }
+    body.dark .text-input { background: #292d36; color: #e4e7ec; border-color: #444a57; }
+    .inline-form { display: flex; gap: 8px; margin-bottom: 10px; }
+    .chip-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+    .chip {
+      display: inline-flex; align-items: center; gap: 6px;
+      background: #e8eaf6; color: #1a237e; border-radius: 16px;
+      padding: 4px 10px; font-size: 12px; font-weight: 600;
+    }
+    body.dark .chip { background: #2d3345; color: #90caf9; }
+    .chip button {
+      background: none; border: none; color: #c62828; cursor: pointer;
+      font-weight: 700; font-size: 13px; line-height: 1;
+    }
+
     .controls {
       display: flex; gap: 10px; flex-wrap: wrap;
       align-items: center; margin-bottom: 14px;
@@ -122,38 +137,39 @@
       font-size: 13px; outline: none; background: #fff; color: #222;
     }
     body.dark .controls input, body.dark .controls select {
-      background: #2a2a2a; color: #e0e0e0; border-color: #444;
+      background: #292d36; color: #e4e7ec; border-color: #444a57;
     }
-    .controls input:focus, .controls select:focus { border-color: #1565c0; }
     .ctrl-btn {
       padding: 8px 14px; border: none; border-radius: 8px;
       font-size: 13px; font-weight: 600; cursor: pointer;
-      background: #1565c0; color: #fff; transition: background 0.2s;
+      background: #1565c0; color: #fff;
     }
     .ctrl-btn:hover { background: #0d47a1; }
+    .ctrl-btn.secondary { background: #546e7a; }
     .ctrl-btn.danger { background: #c62828; }
     .ctrl-btn.danger:hover { background: #b71c1c; }
 
-    /* ── Table ── */
     .table-wrap {
       background: #fff; border-radius: 12px;
-      box-shadow: 0 2px 10px rgba(0,0,0,0.07);
-      overflow: hidden; margin-bottom: 24px;
-      transition: background 0.3s;
+      box-shadow: 0 2px 10px rgba(0,0,0,0.06);
+      overflow-x: auto; margin-bottom: 22px;
     }
-    body.dark .table-wrap { background: #1e1e1e; }
-    .table-wrap h3 { font-size: 15px; font-weight: 700; color: #1a237e; padding: 16px 18px 0; }
+    body.dark .table-wrap { background: #1e2128; }
+    .table-wrap h3 { font-size: 15px; font-weight: 700; color: #1a237e; padding: 16px 18px 10px; }
     body.dark .table-wrap h3 { color: #90caf9; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 560px; }
     th, td { border-bottom: 1px solid #f0f0f0; padding: 10px 14px; text-align: left; }
-    body.dark th, body.dark td { border-color: #2a2a2a; }
+    body.dark th, body.dark td { border-color: #2f333d; }
     th { background: #e8eaf6; color: #1a237e; font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: 0.3px; }
-    body.dark th { background: #252525; color: #90caf9; }
+    body.dark th { background: #262a33; color: #90caf9; }
     tr:hover td { background: #f5f7ff; }
-    body.dark tr:hover td { background: #252525; }
+    body.dark tr:hover td { background: #262a33; }
+
     .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 700; }
     .badge-phish { background: #ffebee; color: #c62828; }
     .badge-safe  { background: #e8f5e9; color: #2e7d32; }
+    .badge-pend  { background: #fff8e1; color: #e65100; }
+
     .feat-btn {
       padding: 4px 10px; border: none; border-radius: 6px;
       background: #1565c0; color: #fff; font-size: 12px;
@@ -161,84 +177,117 @@
     }
     .feat-btn:hover { background: #0d47a1; }
 
-    /* ── Modal ── */
-    .modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 999; }
+    .modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.55); z-index: 999; padding: 20px; overflow-y: auto; }
     .modal-box {
-      background: #fff; border-radius: 14px; padding: 24px;
-      max-width: 560px; width: 90%; margin: 6% auto;
-      box-shadow: 0 12px 40px rgba(0,0,0,0.2);
+      background: #fff; border-radius: 14px; padding: 22px;
+      max-width: 600px; width: 100%; margin: 4% auto;
+      box-shadow: 0 12px 40px rgba(0,0,0,0.25);
     }
-    body.dark .modal-box { background: #1e1e1e; }
+    body.dark .modal-box { background: #1e2128; }
     .modal-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
     .modal-top h3 { font-size: 16px; color: #1a237e; }
     body.dark .modal-top h3 { color: #90caf9; }
-    .modal-close { font-size: 22px; cursor: pointer; color: #888; background: none; border: none; }
+    .modal-close { font-size: 20px; cursor: pointer; color: #888; background: none; border: none; }
     .modal-close:hover { color: #c62828; }
-    #featuresTable { width: 100%; border-collapse: collapse; font-size: 13px; }
-    #featuresTable th, #featuresTable td { border: 1px solid #e0e0e0; padding: 8px 10px; }
-    #featuresTable th { background: #e8eaf6; color: #1a237e; }
-    body.dark #featuresTable th { background: #252525; color: #90caf9; }
-    body.dark #featuresTable td { border-color: #333; }
+    #featuresTable { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 0; }
+    #featuresTable th, #featuresTable td { border: 1px solid #e0e0e0; padding: 8px 10px; word-break: break-word; }
+    body.dark #featuresTable th, body.dark #featuresTable td { border-color: #3a3f4b; }
+    .save-msg { font-size: 12px; color: #2e7d32; font-weight: 600; margin-left: 8px; }
   </style>
 </head>
 <body>
-
-  <!-- Top bar -->
   <div class="topbar">
     <div class="topbar-left">
-      <span style="font-size:26px;">🛡️</span>
+      <img src="icons/icon48.png" alt="PhishGuard" />
       <div>
         <h1>PhishGuard Dashboard</h1>
-        <p>Real-time threat activity overview</p>
+        <p>Threat analytics, trusted domains &amp; protection settings</p>
       </div>
     </div>
     <div class="topbar-right">
-      <button class="tb-btn" id="darkModeToggle">🌙 Dark</button>
-      <button class="tb-btn" id="backBtn">⬅ Back</button>
+      <button class="tb-btn" id="darkModeToggle">Dark</button>
+      <button class="tb-btn" id="backBtn">Back</button>
     </div>
   </div>
 
   <div class="page">
-
-    <!-- Stats -->
     <div class="stats-grid">
-      <div class="stat-card danger"><div class="num" id="totalThreats">0</div><div class="lbl">Total Threats</div></div>
-      <div class="stat-card warn"> <div class="num" id="todayThreats">0</div><div class="lbl">Today</div></div>
-      <div class="stat-card">     <div class="num" id="weekThreats">0</div> <div class="lbl">This Week</div></div>
+      <div class="stat-card danger"><div class="num" id="totalThreats">0</div><div class="lbl">Total Threats Blocked</div></div>
+      <div class="stat-card warn"><div class="num" id="todayThreats">0</div><div class="lbl">Today</div></div>
+      <div class="stat-card"><div class="num" id="weekThreats">0</div><div class="lbl">This Week</div></div>
       <div class="stat-card safe"><div class="num" id="totalScanned">0</div><div class="lbl">Total Scanned</div></div>
     </div>
 
-    <!-- Charts -->
     <div class="charts-row">
-      <div class="chart-card">
-        <h3>📅 Daily Threats (Last 7 Days)</h3>
+      <div class="panel" style="margin-bottom:0;">
+        <h3>Daily Threats (Last 7 Days)</h3>
         <canvas id="timelineChart"></canvas>
       </div>
-      <div class="chart-card">
-        <h3>🥧 Detection Breakdown</h3>
+      <div class="panel" style="margin-bottom:0;">
+        <h3>Detection Breakdown</h3>
         <canvas id="pieChart"></canvas>
       </div>
     </div>
 
-    <!-- Top blocked domains -->
-    <div class="top-domains">
-      <h3>🏴‍☠️ Top Blocked Domains</h3>
-      <div id="topDomains"><span style="color:#aaa;font-size:13px;">No data yet</span></div>
+    <div class="panel" style="margin-top:22px;">
+      <h3>Top Blocked Domains</h3>
+      <div id="topDomains"><span style="color:#888;font-size:13px;">No threats blocked yet</span></div>
     </div>
 
-    <!-- Controls -->
+    <div class="two-col">
+      <div class="panel" style="margin-bottom:0;">
+        <h3>Trusted Domains</h3>
+        <div class="inline-form">
+          <input type="text" id="trustDomainInput" class="text-input" placeholder="example.com" />
+          <button id="addTrustBtn" class="ctrl-btn">Add</button>
+        </div>
+        <div id="trustedList" class="chip-list"></div>
+      </div>
+
+      <div class="panel" style="margin-bottom:0;">
+        <h3>Protection Settings</h3>
+        <div class="setting-row">
+          <label for="setEnabled">Real-time protection</label>
+          <input type="checkbox" id="setEnabled" checked />
+        </div>
+        <div class="setting-row">
+          <label for="setContent">Page content analysis (Layer 3)</label>
+          <input type="checkbox" id="setContent" checked />
+        </div>
+        <div class="setting-row">
+          <label for="setNotify">Desktop notifications</label>
+          <input type="checkbox" id="setNotify" checked />
+        </div>
+        <div class="setting-row">
+          <label for="setAutoClose">Auto-close warning tab (seconds)</label>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="setAutoClose" checked />
+            <input type="number" id="setAutoCloseSec" min="5" max="120" value="15" class="text-input" style="width:66px;padding:4px 6px;" />
+          </div>
+        </div>
+        <div class="setting-col">
+          <label for="setBackendUrl">Backend API URL</label>
+          <input type="text" id="setBackendUrl" class="text-input" placeholder="https://phishing-extension-tib4.onrender.com" />
+          <div style="display:flex;align-items:center;gap:8px;margin-top:4px;">
+            <button id="saveSettingsBtn" class="ctrl-btn">Save Settings</button>
+            <button id="resetBackendBtn" class="ctrl-btn secondary">Reset Default</button>
+            <span id="saveMsg" class="save-msg"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div class="controls">
       <select id="filterSelect">
         <option value="all">All Records</option>
         <option value="phishing">Phishing Only</option>
       </select>
-      <input type="text" id="searchInput" placeholder="🔍 Search URL..." style="flex:1;min-width:180px;" />
-      <button class="ctrl-btn" id="exportCsvBtn">⬇ Export CSV</button>
-      <button class="ctrl-btn" id="exportPdfBtn">📑 Export PDF</button>
-      <button class="ctrl-btn danger" id="clearHistoryBtn">🗑 Clear</button>
+      <input type="text" id="searchInput" placeholder="Search URL..." style="flex:1;min-width:180px;" />
+      <button class="ctrl-btn" id="exportCsvBtn">Export CSV</button>
+      <button class="ctrl-btn" id="exportPdfBtn">Export PDF</button>
+      <button class="ctrl-btn danger" id="clearHistoryBtn">Clear History</button>
     </div>
 
-    <!-- History table -->
     <div class="table-wrap">
       <h3>Scan History</h3>
       <table>
@@ -247,7 +296,6 @@
       </table>
     </div>
 
-    <!-- Reported sites -->
     <div class="table-wrap">
       <h3>Reported Sites</h3>
       <table>
@@ -255,23 +303,22 @@
         <tbody id="reportedBody"></tbody>
       </table>
     </div>
-
   </div>
 
-  <!-- Features Modal -->
   <div class="modal" id="featuresModal">
     <div class="modal-box">
       <div class="modal-top">
-        <h3>🤖 AI Feature Breakdown</h3>
-        <button class="modal-close" id="closeModal">✕</button>
+        <h3>Feature Breakdown</h3>
+        <button class="modal-close" id="closeModal" aria-label="Close">×</button>
       </div>
       <table id="featuresTable">
-        <thead><tr><th>Feature</th><th>Value</th></tr></thead>
+        <thead><tr><th>Signal</th><th>Value</th></tr></thead>
         <tbody id="featuresBody"></tbody>
       </table>
     </div>
   </div>
 
+  <script src="local_detector.js"></script>
   <script src="dashboard.js" defer></script>
 </body>
 </html>

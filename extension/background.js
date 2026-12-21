@@ -1,577 +1,581 @@
-// ==============================
-// Extension Started
-// ==============================
-console.log("🚀 [PhishGuard] Extension loaded and running!");
+/* ============================================================
+ * PhishGuard Background Service Worker (MV3 — v2.0.0)
+ * ============================================================ */
 
-// ==============================
-// Keep Render backend warm — ping every 14 minutes
-// Prevents cold start delays on free tier
-// ==============================
-const RENDER_URL = "https://phishing-extension-tib4.onrender.com";
+importScripts("local_detector.js");
 
-function pingBackend() {
-  fetch(RENDER_URL + "/", { method: "GET", signal: AbortSignal.timeout(10000) })
-    .then(() => {
-      console.log("[PhishGuard] 🏓 Keep-alive ping sent");
-      chrome.storage.local.set({ backendOnline: true });
-    })
-    .catch(() => {
-      console.warn("[PhishGuard] ⚠️ Backend offline (keep-alive failed)");
-      chrome.storage.local.set({ backendOnline: false });
-    });
-}
+const {
+  DEFAULT_BACKEND_URL,
+  DEFAULT_SETTINGS,
+  isSafeDomain,
+  isLoopbackHost,
+  isInternalUrl,
+  quickLocalCheck,
+  getApiBaseUrls,
+} = self.PhishGuardDetector;
 
-// Ping immediately on load, then every 14 minutes
-pingBackend();
-setInterval(pingBackend, 14 * 60 * 1000);
-
-// ==============================
-// Safe Chrome API Wrapper
-// Handles both callback and promise APIs correctly
-// ==============================
-async function safeChromeAction(fn, args, context = "") {
-  try {
-    if (!fn) {
-      console.warn(`[PhishGuard] ${context} failed: API not available`);
-      return;
-    }
-
-    const result = fn(args);
-    if (result && typeof result.then === "function") {
-      return await result.catch((err) => {
-        console.warn(`[PhishGuard] ${context} promise failed:`, err.message);
-      });
-    }
-
-    fn(args, () => {
-      if (chrome.runtime.lastError) {
-        console.warn(
-          `[PhishGuard] ${context} callback failed: ${chrome.runtime.lastError.message}`
-        );
-      }
-    });
-  } catch (err) {
-    console.error(`[PhishGuard] ${context} threw error:`, err.message);
-  }
-}
-
-// ==============================
-// Icons
-// ==============================
-const ICONS = {
+const NORMAL_ICONS = {
   16: "icons/icon16.png",
   32: "icons/icon32.png",
   48: "icons/icon48.png",
+  64: "icons/icon64.png",
   128: "icons/icon128.png",
 };
 
-// ==============================
-// Safe Domains (built-in whitelist)
-// ==============================
-const SAFE_DOMAINS = [
-  "google.com", "youtube.com", "facebook.com", "twitter.com", "x.com",
-  "instagram.com", "linkedin.com", "github.com", "microsoft.com",
-  "apple.com", "amazon.com", "wikipedia.org", "reddit.com", "netflix.com",
-  "stackoverflow.com", "openai.com", "chatgpt.com", "bing.com",
-  "yahoo.com", "whatsapp.com", "telegram.org", "zoom.us", "dropbox.com",
-  "paypal.com", "ebay.com", "walmart.com", "adobe.com", "salesforce.com",
-  "wordpress.com", "shopify.com", "stripe.com", "twitch.tv", "discord.com",
-  "spotify.com", "pinterest.com", "tumblr.com", "quora.com", "medium.com",
-  "nytimes.com", "bbc.com", "cnn.com", "reuters.com", "theguardian.com",
-  "office.com", "live.com", "outlook.com", "hotmail.com", "gmail.com",
-  "cloudflare.com", "ilovepdf.com", "smallpdf.com", "canva.com", "figma.com",
-  "notion.so", "trello.com", "slack.com", "vercel.com", "netlify.com",
-  "npmjs.com", "pypi.org", "docker.com", "render.com", "supabase.com",
-  "w3schools.com", "developer.mozilla.org", "reactjs.org", "nodejs.org",
-  "flipkart.com", "paytm.com", "phonepe.com", "razorpay.com",
-  "ndtv.com", "timesofindia.com", "thehindu.com", "techcrunch.com",
-  "theverge.com", "icloud.com", "protonmail.com", "proton.me",
-];
+const ALERT_ICONS = {
+  16: "icons/icon-alert16.png",
+  32: "icons/icon-alert32.png",
+  48: "icons/icon-alert48.png",
+  128: "icons/icon-alert128.png",
+};
 
-function isSafeDomain(url) {
+const KEEP_ALIVE_ALARM = "phishguard-keep-alive";
+const MAX_HISTORY_ITEMS = 500;
+const MAX_DETECTION_CACHE = 25;
+const CONTENT_BLOCK_THRESHOLD = 65;
+
+// Short-lived in-memory dedup to avoid double-checking the same tab+URL during redirects
+const recentChecks = new Map();
+const DEDUP_MS = 3000;
+
+// Serialized storage write queue to avoid racing read-modify-write on phishingHistory
+let historyQueue = Promise.resolve();
+
+// ── Settings ──────────────────────────────────────────────────
+function getSettings() {
+  return new Promise((resolve) => {
+    chrome.storage.local.get({ settings: DEFAULT_SETTINGS }, (res) => {
+      resolve({ ...DEFAULT_SETTINGS, ...(res.settings || {}) });
+    });
+  });
+}
+
+function getTrustedDomains() {
+  return new Promise((resolve) => {
+    chrome.storage.local.get({ trustedDomains: [] }, (res) => {
+      resolve(Array.isArray(res.trustedDomains) ? res.trustedDomains : []);
+    });
+  });
+}
+
+function isHostTrusted(rawUrl, trustedDomains) {
   try {
-    const { hostname } = new URL(url);
-    // Check built-in whitelist
-    if (SAFE_DOMAINS.some(d => hostname === d || hostname.endsWith("." + d))) return true;
-    return false;
-  } catch {
+    const hostname = new URL(rawUrl).hostname.toLowerCase();
+    return trustedDomains.some((d) => {
+      const clean = String(d || "").toLowerCase().trim();
+      return clean && (hostname === clean || hostname.endsWith("." + clean));
+    });
+  } catch (_) {
     return false;
   }
 }
 
-// Check user's trusted domains from storage (async)
-async function isUserTrusted(url) {
-  return new Promise((resolve) => {
-    try {
-      const hostname = new URL(url).hostname;
-      chrome.storage.local.get({ trustedDomains: [] }, (res) => {
-        resolve((res.trustedDomains || []).includes(hostname));
-      });
-    } catch { resolve(false); }
+// ── Keep-alive alarm (replaces MV3-unreliable setInterval) ────
+async function pingBackend() {
+  try {
+    const settings = await getSettings();
+    const base = (settings.backendUrl || DEFAULT_BACKEND_URL).replace(/\/+$/, "");
+    const res = await fetch(`${base}/health`, {
+      method: "GET",
+      signal: AbortSignal.timeout(10000),
+    });
+    chrome.storage.local.set({ backendOnline: res.ok });
+  } catch (_) {
+    chrome.storage.local.set({ backendOnline: false });
+  }
+}
+
+function ensureAlarm() {
+  chrome.alarms.get(KEEP_ALIVE_ALARM, (existing) => {
+    if (!existing) {
+      chrome.alarms.create(KEEP_ALIVE_ALARM, { periodInMinutes: 14 });
+    }
   });
 }
 
-// ==============================
-// UI Helpers
-// ==============================
+chrome.runtime.onInstalled.addListener(() => {
+  ensureAlarm();
+  chrome.storage.local.get(["settings"], (res) => {
+    if (!res.settings) chrome.storage.local.set({ settings: DEFAULT_SETTINGS });
+  });
+  pingBackend();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  ensureAlarm();
+  pingBackend();
+});
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === KEEP_ALIVE_ALARM) pingBackend();
+});
+
+// Initialize immediately on worker wake
+ensureAlarm();
+
+// ── Safe badge/icon helpers ───────────────────────────────────
 function setPhishingBadge(tabId) {
-  if (!tabId || isNaN(tabId)) return;
+  if (!tabId || tabId < 0) return;
   chrome.tabs.get(tabId, (tab) => {
     if (chrome.runtime.lastError || !tab) return;
-    safeChromeAction(chrome.action.setIcon, { tabId, path: ICONS }, "setIcon");
-    safeChromeAction(chrome.action.setBadgeText, { tabId, text: "!" }, "setBadgeText");
-    safeChromeAction(chrome.action.setBadgeBackgroundColor, { tabId, color: "#FF0000" }, "setBadgeBackgroundColor");
+    chrome.action.setIcon({ tabId, path: ALERT_ICONS }).catch(() => {});
+    chrome.action.setBadgeText({ tabId, text: "!" }).catch(() => {});
+    chrome.action.setBadgeBackgroundColor({ tabId, color: "#c62828" }).catch(() => {});
   });
 }
 
 function clearBadge(tabId) {
-  if (!tabId || isNaN(tabId)) return;
+  if (!tabId || tabId < 0) return;
   chrome.tabs.get(tabId, (tab) => {
     if (chrome.runtime.lastError || !tab) return;
-    safeChromeAction(chrome.action.setIcon, { tabId, path: ICONS }, "clearBadge setIcon");
-    safeChromeAction(chrome.action.setBadgeText, { tabId, text: "" }, "clearBadge setBadgeText");
-    safeChromeAction(chrome.action.setBadgeBackgroundColor, { tabId, color: "#00000000" }, "clearBadge setBadgeBackgroundColor");
+    chrome.action.setIcon({ tabId, path: NORMAL_ICONS }).catch(() => {});
+    chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
   });
 }
 
-// ==============================
-// Normalization
-// ==============================
-function clampPct(n) {
-  n = Number(n);
-  if (!Number.isFinite(n)) return 0;
-  return Math.max(0, Math.min(100, n));
-}
-
-function normalizeProbability(p) {
-  if (typeof p === "string" && p.endsWith("%")) return clampPct(parseFloat(p));
-  if (!Number.isFinite(+p)) return 0;
-  const n = +p;
-  if (n <= 1 && n >= 0) return clampPct(n * 100);
-  return clampPct(n);
-}
-
-function computeRiskScore(probability, features = {}) {
-  let score = probability;
-  if (features.hasSuspiciousJS) score += 10;
-  if (features.numRedirects && features.numRedirects > 2) score += 15;
-  if (features.shortenedURL) score += 5;
-  return clampPct(score);
-}
-
-// ==============================
-// Save phishing detection
-// ==============================
-function logPhishingDetection(url, reason, probability, features = {}) {
+// ── Notifications ─────────────────────────────────────────────
+async function showPhishingNotification(url, reason) {
+  const settings = await getSettings();
+  if (!settings.notificationsEnabled) return;
   try {
-    const normProb = normalizeProbability(probability);
-    const riskScore = computeRiskScore(normProb, features);
-
-    chrome.storage.local.get({ phishingHistory: [] }, (data) => {
-      const history = Array.isArray(data.phishingHistory)
-        ? data.phishingHistory
-        : [];
-      history.push({
-        url,
-        reason,
-        probability: normProb,
-        riskScore,
-        prediction: "phishing",
-        features: features || {},
-        time: new Date().toISOString(),
-      });
-
-      if (history.length > 50) history.shift();
-
-      chrome.storage.local.set({
-        phishingHistory: history,
-        lastDetection: {
-          url,
-          reason,
-          probability: normProb,
-          riskScore,
-          features: features || {},
-        },
-      });
-    });
-  } catch (err) {
-    console.error("[PhishGuard] logPhishingDetection error:", err.message);
-  }
-}
-
-// ==============================
-// OS Notification on phishing block
-// ==============================
-function showPhishingNotification(url) {
-  try {
-    let displayUrl = url;
-    try { displayUrl = new URL(url).hostname; } catch (_) {}
-    chrome.notifications.create("phishguard_block_" + Date.now(), {
+    let displayHost = url;
+    try { displayHost = new URL(url).hostname; } catch (_) {}
+    chrome.notifications.create(`phishguard_block_${Date.now()}`, {
       type: "basic",
-      iconUrl: "icons/icon48.png",
-      title: "🛡️ PhishGuard Blocked a Threat",
-      message: "Phishing site blocked: " + displayUrl,
+      iconUrl: "icons/icon-alert48.png",
+      title: "PhishGuard Blocked a Threat",
+      message: `${displayHost} — ${(reason || "Phishing site detected").slice(0, 120)}`,
       priority: 2,
     });
-  } catch (err) {
-    console.warn("[PhishGuard] Notification error:", err.message);
-  }
+  } catch (_) {}
 }
-// Mirrors the same signals as backend/app_simple.py
-// ==============================
-const SUSPICIOUS_TLDS = [".tk", ".ml", ".ga", ".cf", ".gq", ".xyz", ".top", ".click", ".loan", ".work", ".date", ".racing", ".win", ".download", ".stream", ".gdn", ".accountant", ".science", ".faith", ".review", ".trade", ".party", ".men", ".bid", ".webcam", ".country", ".kim", ".cricket", ".space", ".ninja", ".link", ".site", ".online", ".tech", ".store", ".fun", ".icu", ".live", ".club", ".vip", ".monster", ".fake"];
 
-// Only keywords that would NEVER appear in a legitimate domain name
-const PHISHING_KEYWORDS = ["verify", "verification", "validate", "signin", "sign-in", "credential", "suspended", "unlock", "webscr", "dispatch"];
+// ── Per-tab detection record management ───────────────────────
+function makeDetectionId() {
+  return `det_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
 
-const BRAND_NAMES = ["paypal", "apple", "google", "microsoft", "amazon", "facebook", "instagram", "twitter", "netflix", "chase", "wellsfargo", "citibank", "ebay", "dropbox", "linkedin", "whatsapp", "telegram"];
+function saveDetectionRecord(id, record) {
+  return new Promise((resolve) => {
+    chrome.storage.local.get({ detectionRecords: {} }, (res) => {
+      const records = res.detectionRecords && typeof res.detectionRecords === "object"
+        ? { ...res.detectionRecords }
+        : {};
+      records[id] = { ...record, id, savedAt: Date.now() };
 
-function quickLocalCheck(rawUrl) {
-  try {
-    const parsed = new URL(rawUrl);
-    const hostname = parsed.hostname.toLowerCase();
-    const fullUrl = rawUrl.toLowerCase();
-    const parts = hostname.split(".");
-    const tld = "." + parts.slice(-1)[0];
-    const rootDomain = parts.slice(-2)[0];
-    const subdomains = parts.slice(0, -2);
-    const hyphenCount = (hostname.match(/-/g) || []).length;
-    const encodedCount = (fullUrl.match(/%[0-9a-f]{2}/g) || []).length;
-    const isHttps = parsed.protocol === "https:";
-    const isBrandDomain = BRAND_NAMES.some(b => rootDomain === b || rootDomain.startsWith(b));
+      // Prune oldest records past limit
+      const entries = Object.entries(records).sort(
+        (a, b) => (b[1].savedAt || 0) - (a[1].savedAt || 0)
+      );
+      const pruned = Object.fromEntries(entries.slice(0, MAX_DETECTION_CACHE));
 
-    // Build features for every URL regardless of verdict
-    const buildFeatures = (reason, probability) => ({
-      "URL Length":          rawUrl.length,
-      "Uses HTTPS":          isHttps ? "Yes" : "No",
-      "IP Address as Host":  /^\d{1,3}(\.\d{1,3}){3}$/.test(hostname) ? "Yes" : "No",
-      "Has @ Symbol":        fullUrl.includes("@") ? "Yes" : "No",
-      "Suspicious TLD":      SUSPICIOUS_TLDS.includes(tld) ? tld : "No",
-      "Brand Spoofing":      subdomains.some(s => BRAND_NAMES.some(b => s.includes(b))) && !isBrandDomain ? "Yes" : "None",
-      "Fake Domain Embed":   (subdomains.join(".").includes(".com") || subdomains.join(".").includes(".net")) ? "Yes" : "None",
-      "Hyphens in Domain":   String(hyphenCount),
-      "Subdomain Depth":     String(subdomains.filter(Boolean).length),
-      "Encoded Chars (%xx)": String(encodedCount),
-      "Phishing Keywords":   (!isBrandDomain && PHISHING_KEYWORDS.some(k => hostname.replace(/\./g,"").includes(k))) ? "Yes" : "None",
-      "Risk Score":          probability + "/100",
-      "Verdict":             "PHISHING",
+      chrome.storage.local.set({ detectionRecords: pruned, lastDetection: records[id] }, resolve);
     });
-
-    // 1. IP address URL
-    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname)) {
-      const p = 95;
-      return { isPhishing: true, reason: "IP address used as URL", probability: p, features: buildFeatures("IP address used as URL", p) };
-    }
-    // 2. Suspicious TLD
-    if (SUSPICIOUS_TLDS.includes(tld)) {
-      const p = 90;
-      return { isPhishing: true, reason: "Suspicious top-level domain: " + tld, probability: p, features: buildFeatures("Suspicious TLD: " + tld, p) };
-    }
-    // 3. Brand name in subdomain only (e.g. paypal.evil.com) — NOT in root domain
-    if (subdomains.some(s => BRAND_NAMES.some(b => s.includes(b))) && !isBrandDomain) {
-      const p = 92;
-      return { isPhishing: true, reason: "Brand name used in subdomain", probability: p, features: buildFeatures("Brand name in subdomain", p) };
-    }
-    // 4. Fake domain embed (e.g. paypal.com.evil.com)
-    if (subdomains.join(".").includes(".com") || subdomains.join(".").includes(".net")) {
-      const p = 93;
-      return { isPhishing: true, reason: "Fake domain embedded in subdomain", probability: p, features: buildFeatures("Fake domain embed", p) };
-    }
-    // 5. @ symbol in URL
-    if (fullUrl.includes("@")) {
-      const p = 88;
-      return { isPhishing: true, reason: "@ symbol in URL", probability: p, features: buildFeatures("@ symbol in URL", p) };
-    }
-    // 6. Phishing keywords in domain
-    if (!isBrandDomain && PHISHING_KEYWORDS.some(k => hostname.replace(/\./g,"").includes(k))) {
-      const p = 85;
-      return { isPhishing: true, reason: "Phishing keyword in domain", probability: p, features: buildFeatures("Phishing keyword in domain", p) };
-    }
-    // 7. Excessive hyphens (4+)
-    if (hyphenCount >= 4) {
-      const p = 80;
-      return { isPhishing: true, reason: "Excessive hyphens in domain", probability: p, features: buildFeatures("Excessive hyphens", p) };
-    }
-    // 8. Very long URL (raised threshold)
-    if (rawUrl.length > 250) {
-      const p = 75;
-      return { isPhishing: true, reason: "Unusually long URL", probability: p, features: buildFeatures("Unusually long URL", p) };
-    }
-    // 9. Encoded characters (raised threshold)
-    if (encodedCount > 8) {
-      const p = 82;
-      return { isPhishing: true, reason: "Excessive URL encoding", probability: p, features: buildFeatures("Excessive URL encoding", p) };
-    }
-  } catch {
-    return { isPhishing: false };
-  }
-  return { isPhishing: false };
+  });
 }
 
-// ==============================
-// URL Checking Logic
-// ==============================
-console.log("🔧 [PhishGuard] Setting up tab listener...");
-
-// Track tabs already redirected to avoid double-redirect loops
-const redirectedTabs = new Set();
-
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  // Intercept at "loading" to redirect before page content is shown
-  if (changeInfo.status !== "loading" || !tab?.url) return;
-  if (!/^https?:/i.test(tab.url)) return;
-
-  const warningUrlPrefix = chrome.runtime.getURL("warning.html");
-  const simpleWarningUrlPrefix = chrome.runtime.getURL("simple_warning.html");
-  const detailsUrlPrefix = chrome.runtime.getURL("details.html");
-  const dashboardUrlPrefix = chrome.runtime.getURL("dashboard.html");
-
-  if (
-    tab.url.startsWith(warningUrlPrefix) ||
-    tab.url.startsWith(simpleWarningUrlPrefix) ||
-    tab.url.startsWith(detailsUrlPrefix) ||
-    tab.url.startsWith(dashboardUrlPrefix)
-  ) {
-    redirectedTabs.delete(tabId); // clean up when warning page loads
-    return;
-  }
-
-  // Avoid re-checking a tab we already redirected
-  if (redirectedTabs.has(tabId)) {
-    redirectedTabs.delete(tabId);
-    return;
-  }
-
-  if (isSafeDomain(tab.url)) {
-    clearBadge(tabId);
-    return;
-  }
-
-  // Check user's personal trusted list — also skip local check for trusted domains
-  isUserTrusted(tab.url).then((trusted) => {
-    if (trusted) {
-      console.log("[PhishGuard] ✅ User-trusted domain — skipping:", tab.url);
-      clearBadge(tabId);
-      return;
-    }
-    runDetection(tabId, tab.url, simpleWarningUrlPrefix);
-  });
-});
-
-function runDetection(tabId, tabUrl, simpleWarningUrlPrefix) {
-  // ── STEP 1: Instant local check ──
-  // Re-check trusted domains synchronously before local signals fire
-  chrome.storage.local.get({ trustedDomains: [] }, (res) => {
-    try {
-      const hostname = new URL(tabUrl).hostname;
-      if ((res.trustedDomains || []).includes(hostname)) {
-        clearBadge(tabId);
+function updateDetectionRecord(id, patch) {
+  return new Promise((resolve) => {
+    chrome.storage.local.get({ detectionRecords: {}, lastDetection: null }, (res) => {
+      const records = res.detectionRecords && typeof res.detectionRecords === "object"
+        ? { ...res.detectionRecords }
+        : {};
+      if (!records[id]) {
+        resolve();
         return;
       }
-    } catch (_) {}
-    _runDetectionCore(tabId, tabUrl, simpleWarningUrlPrefix);
+      records[id] = { ...records[id], ...patch };
+      const update = { detectionRecords: records };
+      if (res.lastDetection && res.lastDetection.id === id) {
+        update.lastDetection = records[id];
+      }
+      chrome.storage.local.set(update, resolve);
+    });
   });
 }
 
-function _runDetectionCore(tabId, tabUrl, simpleWarningUrlPrefix) {
-  // ── STEP 1: Instant local check ──
-  const localResult = quickLocalCheck(tabUrl);
-  if (localResult.isPhishing) {
-    console.log("[PhishGuard] ⚡ LOCAL CHECK: Phishing detected instantly:", tabUrl);
-    const localFeatures = localResult.features || {};
-    const detectionData = { url: tabUrl, reason: localResult.reason, probability: localResult.probability, features: localFeatures };
-    redirectedTabs.add(tabId);
-    chrome.storage.local.set({ lastDetection: detectionData }, () => {
-      chrome.tabs.update(tabId, { url: simpleWarningUrlPrefix });
-    });
-    setPhishingBadge(tabId);
-    showPhishingNotification(tabUrl);
+function clampPct(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return 0;
+  return Math.max(0, Math.min(100, Math.round(v)));
+}
 
-    // Try API in background to enrich features — update storage if API responds
-    fetchWithFallback(
-      [RENDER_URL + "/predict", "http://127.0.0.1:5000/predict"],
-      { url: tabUrl }
-    ).then((data) => {
-      const apiFeatures = (data?.features && typeof data.features === "object" && Object.keys(data.features).length > 0)
-        ? data.features : localFeatures;
-      const enriched = {
-        url: tabUrl,
-        reason: data?.reason || localResult.reason,
-        probability: data?.probability || localResult.probability,
-        features: apiFeatures,
-      };
-      logPhishingDetection(tabUrl, enriched.reason, enriched.probability, enriched.features);
-      chrome.storage.local.set({ lastDetection: enriched });
-    }).catch(() => {
-      logPhishingDetection(tabUrl, localResult.reason, localResult.probability, localFeatures);
-    });
-    return;
-  }
+function logPhishingDetection(record) {
+  historyQueue = historyQueue.then(
+    () =>
+      new Promise((resolve) => {
+        chrome.storage.local.get({ phishingHistory: [], totalBlocked: 0 }, (data) => {
+          const history = Array.isArray(data.phishingHistory) ? data.phishingHistory : [];
+          const prob = clampPct(record.probability);
+          history.push({
+            id: record.id,
+            url: record.url,
+            reason: record.reason,
+            probability: prob,
+            riskScore: prob,
+            prediction: "phishing",
+            features: record.features || {},
+            time: new Date().toISOString(),
+          });
+          while (history.length > MAX_HISTORY_ITEMS) history.shift();
+          chrome.storage.local.set(
+            {
+              phishingHistory: history,
+              totalBlocked: (Number(data.totalBlocked) || 0) + 1,
+            },
+            resolve
+          );
+        });
+      })
+  ).catch(() => {});
+  return historyQueue;
+}
 
-  // ── STEP 2: Ask API ──
-  console.log("[PhishGuard] 🔍 Sending to API:", tabUrl);
-  fetchWithFallback(
-    [RENDER_URL + "/predict", "http://127.0.0.1:5000/predict", "http://localhost:5000/predict"],
-    { url: tabUrl }
-  ).then((data) => {
-    const prediction = (data?.prediction || "").toLowerCase();
-    if (prediction === "phishing") {
-      const reason      = data.reason || "Suspicious patterns detected";
-      const probability = data.probability || 0;
-      const features    = data.features && typeof data.features === "object" ? data.features : {};
-      console.log("[PhishGuard] ⚠️ API: PHISHING DETECTED:", tabUrl);
-      redirectedTabs.add(tabId);
-      chrome.storage.local.set({ lastDetection: { url: tabUrl, reason, probability, features } }, () => {
-        chrome.tabs.update(tabId, { url: simpleWarningUrlPrefix });
-      });
-      logPhishingDetection(tabUrl, reason, probability, features);
-      setPhishingBadge(tabId);
-      showPhishingNotification(tabUrl);
-    } else {
-      console.log("[PhishGuard] ✅ API: LEGITIMATE");
-      // Track total scans including legitimate
-      chrome.storage.local.get({ totalScanned: 0 }, (r) => {
-        chrome.storage.local.set({ totalScanned: r.totalScanned + 1 });
-      });
-      clearBadge(tabId);
-    }
-  }).catch((err) => {
-    console.error("[PhishGuard] Backend error:", err.message);
-    clearBadge(tabId);
+function updateHistoryEntryFeatures(id, reason, probability, features) {
+  historyQueue = historyQueue.then(
+    () =>
+      new Promise((resolve) => {
+        chrome.storage.local.get({ phishingHistory: [] }, (data) => {
+          const history = Array.isArray(data.phishingHistory) ? data.phishingHistory : [];
+          const idx = history.findIndex((h) => h.id === id);
+          if (idx === -1) {
+            resolve();
+            return;
+          }
+          const prob = clampPct(probability);
+          history[idx] = {
+            ...history[idx],
+            reason,
+            probability: prob,
+            riskScore: prob,
+            features,
+          };
+          chrome.storage.local.set({ phishingHistory: history }, resolve);
+        });
+      })
+  ).catch(() => {});
+  return historyQueue;
+}
+
+function incrementScanned() {
+  chrome.storage.local.get({ totalScanned: 0 }, (r) => {
+    chrome.storage.local.set({ totalScanned: (Number(r.totalScanned) || 0) + 1 });
   });
 }
 
-async function fetchWithFallback(urls, body) {
-  for (const url of urls) {
+// ── Per-tab content signals (session storage preferred) ───────
+const sessionStore = chrome.storage.session || chrome.storage.local;
+
+function saveTabContentSignals(tabId, url, signals, riskScore) {
+  if (!tabId || tabId < 0) return;
+  const key = `contentSignals_${tabId}`;
+  sessionStore.set({
+    [key]: { url, signals, riskScore, time: Date.now() },
+  });
+}
+
+function clearTabContentSignals(tabId) {
+  if (!tabId || tabId < 0) return;
+  sessionStore.remove(`contentSignals_${tabId}`);
+}
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  recentChecks.delete(tabId);
+  clearTabContentSignals(tabId);
+});
+
+// ── Network helper with fallback ──────────────────────────────
+async function fetchJsonWithFallback(baseUrls, path, body, timeoutMs = 8000) {
+  for (const base of baseUrls) {
     try {
-      const res = await fetch(url, {
+      const res = await fetch(`${base}${path}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
-      if (res.ok) return res.json();
-    } catch (_) { /* try next */ }
+      if (res.ok) {
+        chrome.storage.local.set({ backendOnline: true });
+        return await res.json();
+      }
+    } catch (_) {
+      // Try next backend endpoint
+    }
   }
+  chrome.storage.local.set({ backendOnline: false });
   throw new Error("All API endpoints unreachable");
 }
 
-// ==============================
-// Messages from pages
-// ==============================
+function redirectToWarning(tabId, detId) {
+  const warningUrl = `${chrome.runtime.getURL("simple_warning.html")}?id=${encodeURIComponent(detId)}`;
+  chrome.tabs.update(tabId, { url: warningUrl }).catch(() => {});
+}
+
+// ── Core tab URL detection pipeline ───────────────────────────
+async function checkTabUrl(tabId, tabUrl) {
+  if (isInternalUrl(tabUrl)) return;
+
+  let hostname = "";
+  try {
+    hostname = new URL(tabUrl).hostname.toLowerCase();
+  } catch (_) {
+    return;
+  }
+
+  // Skip local dev hosts
+  if (isLoopbackHost(hostname)) {
+    clearBadge(tabId);
+    return;
+  }
+
+  const [settings, trustedDomains] = await Promise.all([getSettings(), getTrustedDomains()]);
+  if (!settings.enabled) {
+    clearBadge(tabId);
+    return;
+  }
+
+  // Skip built-in safe list & user-trusted list
+  if (isSafeDomain(hostname) || isHostTrusted(tabUrl, trustedDomains)) {
+    clearBadge(tabId);
+    return;
+  }
+
+  // Dedup duplicate loading/url events for the exact same tab + URL within DEDUP_MS
+  const prev = recentChecks.get(tabId);
+  const now = Date.now();
+  if (prev && prev.url === tabUrl && now - prev.ts < DEDUP_MS) return;
+  recentChecks.set(tabId, { url: tabUrl, ts: now });
+
+  // Clear old content signals on navigation
+  clearTabContentSignals(tabId);
+
+  const baseUrls = getApiBaseUrls(settings.backendUrl);
+
+  // ── Layer 1: Instant local heuristic check ──────────────────
+  const localResult = quickLocalCheck(tabUrl);
+  if (localResult.isPhishing) {
+    const detId = makeDetectionId();
+    const record = {
+      id: detId,
+      url: tabUrl,
+      reason: localResult.reason,
+      probability: localResult.probability,
+      prediction: "phishing",
+      features: localResult.features || {},
+      source: "local",
+    };
+
+    await saveDetectionRecord(detId, record);
+    redirectToWarning(tabId, detId);
+    setPhishingBadge(tabId);
+    showPhishingNotification(tabUrl, localResult.reason);
+    logPhishingDetection(record);
+
+    // Enrich this exact detection record (never overwriting newer tabs)
+    fetchJsonWithFallback(baseUrls, "/predict", { url: tabUrl })
+      .then((data) => {
+        if (!data?.features || typeof data.features !== "object") return;
+        const enrichedReason = data.reason || localResult.reason;
+        const enrichedProb = Math.max(clampPct(data.probability), clampPct(localResult.probability));
+        const enrichedFeatures = {
+          ...localResult.features,
+          ...data.features,
+          "Risk Score": `${enrichedProb}/100`,
+          "Verdict": "PHISHING",
+        };
+        updateDetectionRecord(detId, {
+          reason: enrichedReason,
+          probability: enrichedProb,
+          features: enrichedFeatures,
+          source: "local+api",
+        });
+        updateHistoryEntryFeatures(detId, enrichedReason, enrichedProb, enrichedFeatures);
+      })
+      .catch(() => {});
+    return;
+  }
+
+  // ── Layer 2: Backend API check (domain age + full engine) ───
+  try {
+    const data = await fetchJsonWithFallback(baseUrls, "/predict", { url: tabUrl });
+    const prediction = (data?.prediction || "").toLowerCase();
+    if (prediction === "phishing") {
+      // Re-check trust in case user trusted while request was in flight
+      const freshTrusted = await getTrustedDomains();
+      if (isHostTrusted(tabUrl, freshTrusted)) {
+        clearBadge(tabId);
+        return;
+      }
+      const detId = makeDetectionId();
+      const record = {
+        id: detId,
+        url: tabUrl,
+        reason: data.reason || "Suspicious patterns detected",
+        probability: clampPct(data.probability),
+        prediction: "phishing",
+        features: data.features && typeof data.features === "object" ? data.features : {},
+        source: "api",
+      };
+      await saveDetectionRecord(detId, record);
+      redirectToWarning(tabId, detId);
+      setPhishingBadge(tabId);
+      showPhishingNotification(tabUrl, record.reason);
+      logPhishingDetection(record);
+    } else {
+      incrementScanned();
+      clearBadge(tabId);
+    }
+  } catch (_) {
+    // Backend offline — local check already cleared this URL
+    incrementScanned();
+    clearBadge(tabId);
+  }
+}
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  const url = changeInfo.url || (changeInfo.status === "loading" ? tab?.url : null);
+  if (!url) return;
+  if (isInternalUrl(url)) return;
+  checkTabUrl(tabId, url);
+});
+
+// ── Runtime Message Handlers ──────────────────────────────────
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (!message) return;
+  if (!message || typeof message !== "object") return;
 
   if (message.action === "closeTab" && sender.tab?.id) {
-    chrome.tabs.remove(sender.tab.id);
+    chrome.tabs.remove(sender.tab.id).catch(() => {});
+    return;
   }
 
   if (message.action === "openDetails") {
-    const detailsUrl = chrome.runtime.getURL("details.html");
+    const idParam = message.id ? `?id=${encodeURIComponent(message.id)}` : "";
+    const detailsUrl = chrome.runtime.getURL(`details.html${idParam}`);
     if (sender.tab?.id) {
-      chrome.tabs.update(sender.tab.id, { url: detailsUrl });
+      chrome.tabs.update(sender.tab.id, { url: detailsUrl }).catch(() => {});
     } else {
-      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        if (tabs[0]?.id) chrome.tabs.update(tabs[0].id, { url: detailsUrl });
-      });
+      chrome.tabs.create({ url: detailsUrl }).catch(() => {});
     }
+    return;
   }
 
   if (message.action === "openDashboard") {
     const dashboardUrl = chrome.runtime.getURL("dashboard.html");
-    // Navigate in the sender's tab (same tab), not a new tab
-    if (sender.tab?.id) {
-      chrome.tabs.update(sender.tab.id, { url: dashboardUrl });
-    } else {
-      // Fallback: from popup, find active tab and navigate it
-      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        if (tabs[0]?.id) {
-          chrome.tabs.update(tabs[0].id, { url: dashboardUrl });
-        }
-      });
-    }
-  }
-
-  // ==============================
-  // 📄 Content Script Signals
-  // ==============================
-  if (message.action === "contentSignals" && message.url) {
-    const { url, signals, riskScore } = message;
-    chrome.storage.local.get(["lastDetection"], (res) => {
-      const d = res?.lastDetection || {};
-      // Only merge if this is for the same URL that was last detected
-      if (!d.url || !url.startsWith(d.url.split("?")[0])) return;
-
-      const updatedFeatures = Object.assign({}, d.features || {});
-      if (signals.hasPasswordField)    updatedFeatures["Password Field"]       = "Yes";
-      if (signals.formActionMismatch)  updatedFeatures["Form Action Mismatch"] = signals.formActionMismatch;
-      if (signals.hiddenIframes)       updatedFeatures["Hidden Iframes"]       = String(signals.hiddenIframes);
-      if (signals.suspiciousScripts)   updatedFeatures["Suspicious Scripts"]   = String(signals.suspiciousScripts);
-      if (signals.titleSpoofing)       updatedFeatures["Title Spoofing"]       = signals.titleSpoofing;
-
-      // Boost risk score if content signals found on a flagged page
-      const newProb = Math.min((d.probability || 0) + riskScore, 100);
-
-      chrome.storage.local.set({
-        lastDetection: {
-          ...d,
-          features:    updatedFeatures,
-          probability: newProb,
-          contentRisk: riskScore,
-        }
-      });
-      console.log("[PhishGuard] 📄 Content signals merged:", signals);
-    });
+    chrome.tabs.create({ url: dashboardUrl }).catch(() => {});
     return;
   }
 
-  // ==============================
-  // 🚨 Report Site Handler
-  // ==============================
-  if (message.action === "reportSite" && message.url) {
+  if (message.action === "pingBackend") {
+    pingBackend().then(() => {
+      chrome.storage.local.get(["backendOnline"], (r) => {
+        sendResponse({ online: r.backendOnline === true });
+      });
+    });
+    return true;
+  }
+
+  // ── Layer 3: Content Script Signals ─────────────────────────
+  if (message.action === "contentSignals" && message.url && sender.tab?.id) {
     (async () => {
-      try {
-        console.log("[PhishGuard] 🚨 Report requested for:", message.url);
+      const tabId = sender.tab.id;
+      const pageUrl = message.url;
+      const signals = message.signals && typeof message.signals === "object" ? message.signals : {};
+      const contentRisk = Number(message.riskScore) || 0;
 
-        // Save report locally
-        chrome.storage.local.get({ reportedSites: [] }, (data) => {
-          const reports = Array.isArray(data.reportedSites)
-            ? data.reportedSites
-            : [];
-          reports.push({
-            url: message.url,
-            time: new Date().toISOString(),
-          });
-          chrome.storage.local.set({ reportedSites: reports }, () => {
-            console.log("[PhishGuard] ✅ Report stored locally:", message.url);
-          });
-        });
+      if (isInternalUrl(pageUrl)) return;
+      saveTabContentSignals(tabId, pageUrl, signals, contentRisk);
 
-        // Send to backend
-        const res = await fetch("https://phishing-extension-tib4.onrender.com/report", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url: message.url }),
-        }).catch(() =>
-          fetch("http://127.0.0.1:5000/report", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ url: message.url }),
-          })
-        );
+      const [settings, trustedDomains] = await Promise.all([getSettings(), getTrustedDomains()]);
+      if (!settings.enabled || !settings.contentAnalysisEnabled) return;
+      if (isSafeDomain(pageUrl) || isHostTrusted(pageUrl, trustedDomains)) return;
 
-        if (!res.ok) throw new Error("Backend /report failed " + res.status);
+      let hostname = "";
+      try { hostname = new URL(pageUrl).hostname.toLowerCase(); } catch (_) { return; }
+      if (isLoopbackHost(hostname)) return;
 
-        const data = await res.json();
-        console.log("[PhishGuard] ✅ Report saved on backend:", data);
+      // Only actively block from content signals on severe credential-theft combinations
+      const severeCombo =
+        Boolean(signals.formActionMismatch) &&
+        (Boolean(signals.hasPasswordField) || Boolean(signals.titleSpoofing));
 
-        if (sendResponse) sendResponse({ success: true, data });
-      } catch (err) {
-        console.error("[PhishGuard] ❌ Report error:", err.message);
-        if (sendResponse) sendResponse({ success: false, error: err.message });
+      if (severeCombo && contentRisk >= CONTENT_BLOCK_THRESHOLD) {
+        const localRes = quickLocalCheck(pageUrl);
+        const mergedFeatures = { ...(localRes.features || {}) };
+        if (signals.hasPasswordField) mergedFeatures["Password Field"] = "Yes";
+        if (signals.formActionMismatch) mergedFeatures["Form Action Mismatch"] = String(signals.formActionMismatch);
+        if (signals.hiddenIframes) mergedFeatures["Hidden Iframes"] = String(signals.hiddenIframes);
+        if (signals.suspiciousScripts) mergedFeatures["Suspicious Scripts"] = String(signals.suspiciousScripts);
+        if (signals.titleSpoofing) mergedFeatures["Title Spoofing"] = String(signals.titleSpoofing);
+
+        const combinedProb = clampPct(Math.max(localRes.probability, contentRisk));
+        mergedFeatures["Risk Score"] = `${combinedProb}/100`;
+        mergedFeatures["Verdict"] = "PHISHING";
+
+        const reasons = [];
+        if (signals.formActionMismatch) reasons.push(`Form submits credentials to ${signals.formActionMismatch}`);
+        if (signals.titleSpoofing) reasons.push(`Page title spoofs '${signals.titleSpoofing}'`);
+        if (signals.suspiciousScripts) reasons.push(`${signals.suspiciousScripts} script(s) from suspicious TLD`);
+        const reason = reasons.join("; ") || "Suspicious page content detected";
+
+        const detId = makeDetectionId();
+        const record = {
+          id: detId,
+          url: pageUrl,
+          reason,
+          probability: combinedProb,
+          prediction: "phishing",
+          features: mergedFeatures,
+          source: "content",
+        };
+        await saveDetectionRecord(detId, record);
+        redirectToWarning(tabId, detId);
+        setPhishingBadge(tabId);
+        showPhishingNotification(pageUrl, reason);
+        logPhishingDetection(record);
       }
     })();
+    return;
+  }
 
-    return true; // keep channel open
+  // ── Report Site Handler ─────────────────────────────────────
+  if (message.action === "reportSite" && message.url) {
+    (async () => {
+      const url = String(message.url).trim();
+      if (isInternalUrl(url)) {
+        sendResponse({ success: false, error: "Only http/https websites can be reported." });
+        return;
+      }
+
+      // Always store locally first
+      await new Promise((resolve) => {
+        chrome.storage.local.get({ reportedSites: [] }, (data) => {
+          const reports = Array.isArray(data.reportedSites) ? data.reportedSites : [];
+          if (!reports.some((r) => r.url === url)) {
+            reports.push({ url, time: new Date().toISOString(), status: "Pending" });
+          }
+          chrome.storage.local.set({ reportedSites: reports.slice(-200) }, resolve);
+        });
+      });
+
+      const settings = await getSettings();
+      const baseUrls = getApiBaseUrls(settings.backendUrl);
+      try {
+        const data = await fetchJsonWithFallback(baseUrls, "/report", {
+          url,
+          reason: message.reason || "User reported phishing",
+        });
+        // Mark synced
+        chrome.storage.local.get({ reportedSites: [] }, (res) => {
+          const reports = (res.reportedSites || []).map((r) =>
+            r.url === url ? { ...r, status: "Synced" } : r
+          );
+          chrome.storage.local.set({ reportedSites: reports });
+        });
+        sendResponse({ success: true, backendSaved: true, data });
+      } catch (err) {
+        sendResponse({ success: true, backendSaved: false, error: err.message });
+      }
+    })();
+    return true;
   }
 });

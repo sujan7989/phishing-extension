@@ -1,188 +1,149 @@
-from flask import Flask, request, jsonify
+"""
+Optional ML-backed PhishGuard Flask server (uses backend/phishing_model.pkl).
+For production Render deployment, see backend/app_simple.py.
+Install ML dependencies with: pip install -r backend/requirements-ml.txt
+"""
+
+from datetime import datetime, timezone
+import json
+import os
+import threading
+
+from flask import Flask, jsonify, request
 from flask_cors import CORS
 import joblib
 import pandas as pd
-import json
-import os
-from datetime import datetime
 
-# ======================================
-# Initialize Flask App
-# ======================================
-app = Flask(__name__)
-CORS(app)
-
-# ======================================
-# Try importing feature extractor
-# ======================================
 try:
-    from features import extract_features
-    print("✅ features.py loaded successfully!")
+    from backend.detector import normalize_url
+    from backend.features import extract_features, extract_reasons
 except ImportError:
-    print("❌ ERROR: features.py not found or invalid.")
-    extract_features = None
+    from detector import normalize_url
+    from features import extract_features, extract_reasons
 
-# ======================================
-# Load trained model once at startup
-# ======================================
-print("📂 Loading phishing_model.pkl ...")
+app = Flask(__name__)
+
+CORS(app, resources={r"/*": {"origins": [
+    "chrome-extension://*",
+    "http://127.0.0.1:5000",
+    "http://localhost:5000",
+]}})
+
+_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+_MODEL_PATH = os.path.join(_BASE_DIR, "phishing_model.pkl")
+_REPORTS_FILE = os.path.join(_BASE_DIR, "reports.json")
+_MAX_REPORTS = 1000
+_reports_lock = threading.Lock()
+
 model, feature_cols = None, None
 try:
-    # Try loading from backend directory first, then current directory
-    model_path = "backend/phishing_model.pkl" if os.path.exists("backend/phishing_model.pkl") else "phishing_model.pkl"
-    model, feature_cols = joblib.load(model_path)
-    print("✅ Model loaded successfully with features:", len(feature_cols))
+    model, feature_cols = joblib.load(_MODEL_PATH)
+    print(f"✅ ML model loaded with {len(feature_cols)} features")
 except Exception as e:
-    print("❌ Error loading model:", str(e))
+    print(f"❌ Error loading ML model at {_MODEL_PATH}: {e}")
 
 
-# ======================================
-# Home Route
-# ======================================
 @app.route("/")
+@app.route("/health")
 def home():
     return jsonify({
         "status": "success",
-        "message": "✅ Phishing Detection API is running",
+        "message": "✅ PhishGuard ML API is running",
+        "model_loaded": model is not None,
         "routes": {
-            "predict": "/predict?url=example.com",
-            "report": "/report (POST)"
-        }
+            "predict": "/predict (GET/POST)",
+            "report": "/report (POST)",
+        },
     })
 
 
-# ======================================
-# Prediction Route
-# ======================================
 @app.route("/predict", methods=["GET", "POST"])
 def predict():
-    if model is None or extract_features is None:
+    if model is None or not feature_cols:
         return jsonify({
             "status": "error",
-            "message": "Model or feature extractor not available"
+            "message": "ML model not available — run python backend/train_model.py first",
         }), 500
 
     if request.method == "POST":
         data = request.get_json(silent=True) or {}
-        url = data.get("url")
+        url = (data.get("url") or "").strip() if isinstance(data.get("url"), str) else ""
     else:
-        url = request.args.get("url")
+        url = (request.args.get("url") or "").strip()
 
-    if not url:
-        return jsonify({"status": "error", "message": "No URL provided"}), 400
-
-    try:
-        feats = extract_features(url)
-    except Exception as e:
-        return jsonify({
-            "status": "error",
-            "message": f"Feature extraction failed: {str(e)}"
-        }), 500
+    normalized, err = normalize_url(url)
+    if err:
+        return jsonify({"status": "error", "message": err}), 400
 
     try:
+        feats = extract_features(normalized)
         X = pd.DataFrame([feats])[feature_cols]
-        
-        # Simple rule-based detection for demo
-        phishing_score = 0
-        
-        # Check for suspicious patterns
-        if feats.get("contains_suspicious_kw", 0):
-            phishing_score += 30
-        if feats.get("is_ip_in_host", 0):
-            phishing_score += 25
-        if feats.get("hyphen_in_domain", 0):
-            phishing_score += 15
-        if feats.get("has_at_symbol", 0):
-            phishing_score += 20
-        if feats.get("url_length", 0) > 75:
-            phishing_score += 10
-        if feats.get("num_hex_chars", 0) > 3:
-            phishing_score += 15
-        if feats.get("url_entropy", 0) > 4.0:
-            phishing_score += 10
-        
-        # Determine prediction
-        y_pred = "phishing" if phishing_score >= 40 else "legitimate"
-        phishing_prob = min(phishing_score / 100.0, 0.95)
-        
-        reasons = []
-        if feats.get("contains_suspicious_kw", 0):
-            reasons.append("Contains suspicious keywords")
-        if feats.get("is_ip_in_host", 0):
-            reasons.append("Uses IP address instead of domain")
-        if feats.get("hyphen_in_domain", 0):
-            reasons.append("Domain contains hyphens")
-        if feats.get("has_at_symbol", 0):
-            reasons.append("Contains @ symbol")
-        if feats.get("url_length", 0) > 75:
-            reasons.append("Unusually long URL")
-        
-        reason = "; ".join(reasons) if reasons else "No suspicious patterns detected"
 
+        raw_pred = str(model.predict(X)[0]).lower().strip()
+        is_phishing = raw_pred in ("phishing", "1", "bad", "malicious")
+
+        phishing_prob = None
+        if hasattr(model, "predict_proba"):
+            classes = [str(c).lower().strip() for c in model.classes_]
+            proba = model.predict_proba(X)[0]
+            phish_idx = next(
+                (i for i, c in enumerate(classes) if c in ("phishing", "1", "bad", "malicious")),
+                None,
+            )
+            if phish_idx is not None:
+                phishing_prob = round(float(proba[phish_idx]) * 100, 2)
+                is_phishing = phishing_prob >= 50.0
+
+        reasons = extract_reasons(normalized)
         return jsonify({
             "status": "success",
             "url": url,
-            "prediction": str(y_pred),
-            "probability": round(phishing_prob * 100, 2) if phishing_prob else None,
-            "reason": reason,
-            "features": feats
+            "prediction": "phishing" if is_phishing else "legitimate",
+            "probability": phishing_prob if phishing_prob is not None else (85.0 if is_phishing else 15.0),
+            "reason": "; ".join(reasons),
+            "features": feats,
         })
-
-    except Exception as e:
-        return jsonify({
-            "status": "error",
-            "message": f"Prediction failed: {str(e)}"
-        }), 500
+    except Exception:
+        return jsonify({"status": "error", "message": "Prediction failed"}), 500
 
 
-# ======================================
-# Report Route (improved)
-# ======================================
 @app.route("/report", methods=["POST"])
 def report():
     data = request.get_json(silent=True) or {}
-    url = data.get("url")
-    reason = data.get("reason", "User reported phishing")
+    raw_url = data.get("url")
+    url = raw_url.strip() if isinstance(raw_url, str) else ""
+    raw_reason = data.get("reason")
+    reason = (raw_reason.strip() if isinstance(raw_reason, str) else "User reported phishing")[:500]
 
-    if not url:
-        return jsonify({"status": "error", "message": "No URL provided"}), 400
+    normalized, err = normalize_url(url)
+    if err:
+        return jsonify({"status": "error", "message": err}), 400
 
-    # Save reports into a file
-    report_entry = {
-        "url": url,
-        "reason": reason,
-        "timestamp": datetime.utcnow().isoformat()
+    entry = {
+        "url": normalized,
+        "reason": reason or "User reported phishing",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
     }
-
     try:
-        if os.path.exists("reports.json"):
-            with open("reports.json", "r") as f:
-                reports = json.load(f)
-        else:
+        with _reports_lock:
             reports = []
-
-        reports.append(report_entry)
-
-        with open("reports.json", "w") as f:
-            json.dump(reports, f, indent=2)
-
-        print(f"📩 Report stored: {report_entry}")
-
-        return jsonify({
-            "status": "success",
-            "message": "Report received and stored successfully",
-            "report": report_entry
-        })
-
-    except Exception as e:
-        return jsonify({
-            "status": "error",
-            "message": f"Failed to store report: {str(e)}"
-        }), 500
+            if os.path.exists(_REPORTS_FILE):
+                try:
+                    with open(_REPORTS_FILE, "r", encoding="utf-8") as f:
+                        loaded = json.load(f)
+                        if isinstance(loaded, list):
+                            reports = loaded
+                except (OSError, json.JSONDecodeError):
+                    reports = []
+            reports.append(entry)
+            if len(reports) > _MAX_REPORTS:
+                reports = reports[-_MAX_REPORTS:]
+            with open(_REPORTS_FILE, "w", encoding="utf-8") as f:
+                json.dump(reports, f, indent=2)
+        return jsonify({"status": "success", "message": "Report stored"})
+    except Exception:
+        return jsonify({"status": "error", "message": "Failed to store report"}), 500
 
 
-# ======================================
-# Run Flask App
-# ======================================
 if __name__ == "__main__":
-    app.run(debug=True, port=5000)
+    app.run(debug=False, host="127.0.0.1", port=5000)

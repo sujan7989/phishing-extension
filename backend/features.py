@@ -6,6 +6,9 @@ import tldextract
 # Regex to detect IPv4 addresses in hostnames
 _IPv4_RE = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
 
+# Use offline cached TLD list — avoids network call in restricted environments
+_TLD_EXTRACT = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None)
+
 # Regex for detecting hex patterns (e.g., encoded payloads in phishing URLs)
 _HEX_RE = re.compile(r"%[0-9a-fA-F]{2}")
 
@@ -39,7 +42,7 @@ def extract_features(url: str) -> dict:
     query = p.query or ""
 
     # Extract domain, subdomain, suffix
-    tld = tldextract.extract(host)
+    tld = _TLD_EXTRACT(parsed_host := (p.hostname or host.split(":")[0]))
     domain = tld.domain or ""
     subdomain = tld.subdomain or ""
     suffix = tld.suffix or ""
@@ -55,9 +58,9 @@ def extract_features(url: str) -> dict:
 
     # Boolean features
     hyphen_in_domain = "-" in domain
-    at_symbol = "@" in url
+    at_symbol = "@" in (p.netloc or "")
     has_https = (p.scheme.lower() == "https")
-    is_ip = bool(_IPv4_RE.match(host.split(":")[0]))
+    is_ip = bool(_IPv4_RE.match(parsed_host))
 
     # Suspicious keyword presence
     contains_suspicious = int(any(k in url.lower() for k in SUSPICIOUS))

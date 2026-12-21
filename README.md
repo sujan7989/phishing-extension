@@ -1,256 +1,176 @@
-# 🛡️ PhishGuard — AI-Powered Phishing Detection Chrome Extension
+# PhishGuard — Multi-Layer Phishing Detection Chrome Extension
 
-> Real-time phishing protection for Chrome. Blocks malicious sites instantly before they load.
+Real-time phishing protection for Chrome and Edge (Manifest V3). Inspects URLs locally in milliseconds, enriches detections with domain age (RDAP) and VirusTotal intelligence, analyzes live page content for credential-theft signals, and keeps your browsing history and settings in your browser.
 
-![Icon](https://raw.githubusercontent.com/sujan7989/phishing-extension/main/extension/icons/icon128.png)
-
-| Popup | Warning Page | AI Analysis | Dashboard |
-|-------|-------------|-------------|-----------|
-| Scans current tab + page signals | Blocks phishing with risk score | Full AI breakdown + VirusTotal | Daily charts, top domains, CSV/PDF export |
-
-PhishGuard is a Chrome extension that detects phishing URLs in real time using a multi-layer detection system. It intercepts navigation, analyzes URLs, inspects page content, and cross-checks with VirusTotal — all before any harm is done.
+![PhishGuard Icon](https://raw.githubusercontent.com/sujan7989/phishing-extension/main/extension/icons/icon128.png)
 
 ---
 
-## 🚀 How It Works
+## How It Works
 
 ```
-You visit a URL
+You visit a website
       ↓
-① Instant local check (13 URL signals) — blocks obvious threats in milliseconds
+Layer 1 — Instant local check (extension/local_detector.js)
+          Shared heuristic engine runs offline in < 1 ms (zero network delay)
       ↓
-② Backend API check (Flask on Render) — deeper multi-signal analysis
+Layer 2 — Backend API check (backend/app_simple.py on Render or localhost)
+          Full URL engine + RDAP domain registration age check (6h cached)
       ↓
-③ Content script — inspects live page for password forms, hidden iframes, spoofing
+Layer 3 — Page content analysis (extension/content.js)
+          Detects cross-domain password forms, spoofed titles, suspicious scripts,
+          and hidden iframes on loaded pages — blocks severe credential-theft combos
       ↓
-④ VirusTotal — cross-checks against 90+ security engines
-      ↓
-PHISHING → Red warning page + OS notification
-LEGITIMATE → Page loads normally
+Layer 4 — VirusTotal intelligence (Security Analysis Report)
+          Cross-checks URLs against 90+ antivirus engines (15-min cached)
 ```
 
----
-
-## 🔍 Detection Layers
-
-### Layer 1 — URL Analysis (13 Signals)
-| Signal | Description |
-|--------|-------------|
-| IP Address as Host | Flags `http://192.168.1.1/login` style URLs |
-| Suspicious TLD | Flags `.tk`, `.ml`, `.xyz`, `.fake`, `.gq` etc. |
-| Brand Spoofing | Detects brand names in subdomains (`paypal.evil.com`) |
-| Fake Domain Embed | Catches `paypal.com.evil.net` style attacks |
-| Typosquatting | Detects `paypa1.com`, `g00gle.com`, `arnazon.com` |
-| Phishing Keywords | Flags `verify`, `suspended`, `credential`, `unlock` etc. |
-| @ Symbol | Catches browser obfuscation trick |
-| Excessive Hyphens | Flags `secure-bank-login-verify.com` |
-| Subdomain Depth | Flags deep subdomain chains |
-| Long URL | Flags URLs over 200 characters |
-| Encoded Characters | Detects `%xx` encoded payloads |
-| No HTTPS | Flags plain HTTP sites |
-| Numeric Domain | Flags purely numeric domains |
-
-### Layer 2 — Domain Age Check
-- Queries RDAP (free, no API key) for domain registration date
-- Domain < 30 days old → +40 risk score (NEW ⚠️)
-- Domain < 90 days old → +20 risk score (recent)
-
-### Layer 3 — Page Content Analysis
-Content script runs on every loaded page and checks:
-- Password input fields present
-- Form action submitting to a different domain (strongest phishing signal)
-- Hidden iframes (common in phishing kits)
-- External scripts from suspicious TLDs
-- Page title spoofing a brand name
-
-### Layer 4 — VirusTotal Intelligence
-- Cross-checks every blocked URL against 90+ antivirus engines
-- Shows malicious / suspicious / harmless / undetected counts
-- Color-coded verdict card on AI Analysis page
-- Direct link to full VirusTotal report
+- **Local dev hosts (`localhost`, `127.0.0.1`, `::1`)** and **verified safe domains** are skipped automatically.
+- **Offline-ready**: Even if the backend is unreachable or sleeping, Layer 1 local protection and manual URL scanning continue working.
 
 ---
 
-## ✨ Features
+## Detection Signals
 
-- ⚡ Instant blocking — redirects before page loads
-- 🤖 AI Analysis Report — full feature breakdown with color-coded badges
-- 📊 Dashboard — daily threat chart, doughnut breakdown, top blocked domains
-- 📄 Page Content Signals — shown in popup when detected
-- 🦠 VirusTotal Integration — 90+ engine cross-check
-- 🔔 OS Notifications — desktop alert on every block
-- ✅ Trust This Site — whitelist domains you trust
-- 🚨 Report Site — report phishing to backend
-- ⬇ Export CSV / PDF — download full scan history
-- 🌙 Dark mode dashboard
-- 🏓 Keep-alive ping — prevents Render cold starts
+| Signal | Details |
+|--------|---------|
+| IP Address as Host | Public IPs flagged directly; private LAN IPs flagged when paired with auth paths; loopback dev servers allowed |
+| Suspicious TLD | High-abuse extensions (`.tk`, `.ml`, `.ga`, `.cf`, `.gq`, `.fake`, `.xyz`, `.top`, `.click`, `.zip`, `.mov`, etc.) — mainstream TLDs like `.tech`, `.site`, `.online`, `.app`, `.dev`, `.io` are **not** penalized |
+| Brand Spoofing | Catches brands in subdomains (`paypal.evil.com`), hyphenated domains (`paypal-verify.com`), and compound domains (`paypallogin.com`) — respects multi-part suffixes (`.co.uk`, `.co.in`, `.com.au`) and shared hosting platforms (`vercel.app`, `netlify.app`, `github.io`, `onrender.com`) |
+| Fake Domain Embed | Catches `paypal.com.attacker.net` style subdomains |
+| Typosquatting | Confusable/leetspeak normalization + Damerau-Levenshtein edit-distance-1 detection (`paypa1`, `g00g1e`, `rnicrosoft`, `amaz0n`, `netfl1x`, etc.) |
+| Punycode / IDN | Flags `xn--` lookalike domains |
+| Authority `@` Obfuscation | Checks `@` in URL authority only (allows legitimate paths like `youtube.com/@channel` and `medium.com/@author`) |
+| Phishing Keywords | Separate hostname vs path scoring so legitimate docs or blog URLs are not false-positived |
+| Structure Signals | Excessive hyphens, deep subdomains, numeric domains, long URLs, heavy `%xx` encoding, missing HTTPS |
+| Domain Age (RDAP) | `< 30 days` (+40), `< 90 days` (+20), cached 6h server-side |
+| Content Signals (Layer 3) | Cross-domain password form actions, whole-word brand title spoofing, suspicious script TLDs, hidden/data iframes |
 
 ---
 
-## 📦 Installation (No setup needed)
+## Features
 
-1. Clone or download this repo
-2. Open `chrome://extensions/`
-3. Enable **Developer mode** (top right toggle)
-4. Click **Load unpacked** → select the `extension/` folder
-5. Done — connects to live API automatically
+- **Instant Blocking & Red Alert Icon** — Redirects phishing navigations to a clear warning page with per-tab detection isolation (opening multiple flagged tabs never mixes up reports).
+- **Popup Quick Scanner** — Live status indicator (`API Online` / `Local Mode`), one-click protection toggle, current page verdict, live page content signals, and offline-capable manual URL scanner.
+- **Security Analysis Report** — Full feature breakdown, color-coded badges, page content & domain age signals, and VirusTotal engine counts.
+- **Dashboard & Settings** — Daily threat chart, doughnut breakdown (dark-mode aware), top blocked domains, **Trusted Domains manager** (add/remove), **custom backend URL**, toggles for content analysis/notifications/auto-close countdown, **500-entry history** with search/filter, and safe **CSV/PDF export**.
+- **Privacy & Security Hardened** — Zero `<all_urls>` host permission, zero exposed `web_accessible_resources`, zero `innerHTML` injection sinks, `chrome.alarms` MV3 keep-alive (replaces unreliable `setInterval`).
 
-### Run Backend Locally (Optional)
+---
+
+## Installation (Chrome / Edge / Brave)
+
+1. Clone or download this repository (or download the ZIP from GitHub and extract it).
+2. Open `chrome://extensions/` (or `edge://extensions/`).
+3. Enable **Developer mode** (top-right).
+4. Click **Load unpacked** and select the `extension/` folder.
+5. Click the PhishGuard toolbar icon — protection is active immediately.
+
+### Optional: Run the Backend Locally
+
 ```bash
-git clone https://github.com/sujan7989/phishing-extension.git
-cd phishing-extension
 pip install -r requirements.txt
 python backend/app_simple.py
 ```
 
----
+The extension automatically falls back to `http://127.0.0.1:5000` (and `http://localhost:5000`), or you can set your local URL under **Dashboard → Protection Settings**.
 
-## 🧪 Testing
+### Optional: Run the ML Model Server (`backend/app.py`)
 
 ```bash
-python test_comprehensive.py
+pip install -r backend/requirements-ml.txt
+python backend/train_model.py   # if retraining phishing_model.pkl
+python backend/app.py
 ```
-
-Expected:
-```
-Result: 58/58  →  Accuracy: 100.0%
-🎉 100% accuracy on all test cases!
-```
-
-### Test URLs
-
-**Phishing (triggers warning):**
-- `http://paypal-verify.tk`
-- `http://192.168.1.1/login`
-- `https://secure-bank-login.xyz`
-- `https://paypal.com.attacker.net/verify`
-- `https://paypa1.com/login`
-
-**Legitimate (loads normally):**
-- `https://www.google.com`
-- `https://www.netflix.com`
-- `https://github.com`
-- `https://ilovepdf.com`
 
 ---
 
-## 🌐 API Endpoints
+## Running Tests
 
-Base URL: `https://phishing-extension-tib4.onrender.com`
+### Backend / Detector Unit Tests (Python 3.9+)
+```bash
+python -m unittest discover -s tests -p "test_*.py" -v
+```
 
-### `POST /predict`
+### Extension Detector & Security Static Checks (Node.js 18+)
+```bash
+node --test tests/test_extension.js
+```
+
+### Live or Local API Smoke Test
+```bash
+python test_backend.py http://127.0.0.1:5000
+python test_backend.py https://phishing-extension-tib4.onrender.com
+```
+
+---
+
+## API Endpoints
+
+Live default base URL: `https://phishing-extension-tib4.onrender.com`
+
+| Method & Path | Purpose | Rate Limit |
+|---------------|---------|------------|
+| `GET /` · `GET /health` | Health check + version + `vt_configured` flag | 60/min |
+| `GET /predict?url=...` · `POST /predict` | Multi-signal URL analysis + domain age | 60/min |
+| `POST /virustotal` | VirusTotal v3 lookup (15-min TTL cache) | 10/min |
+| `POST /report` | Submit user-reported phishing URL (validated, capped) | 10/min |
+
+Example `POST /predict` request:
 ```json
 { "url": "https://paypal-verify-account.fake" }
 ```
-Response:
-```json
-{
-  "prediction": "phishing",
-  "probability": 100,
-  "reason": "Suspicious TLD; Brand spoofing detected",
-  "features": { "Suspicious TLD": ".fake", "Brand Spoofing": "paypal", "Verdict": "PHISHING" }
-}
-```
-
-### `POST /virustotal`
-```json
-{ "url": "http://paypal-verify.tk" }
-```
-Response:
-```json
-{
-  "virustotal": {
-    "engines_detected": 10,
-    "engines_total": 95,
-    "malicious": 9,
-    "suspicious": 1,
-    "verdict": "malicious",
-    "vt_link": "https://www.virustotal.com/gui/url/..."
-  }
-}
-```
-
-### `POST /report`
-```json
-{ "url": "https://evil-site.com", "reason": "Tried to steal my password" }
-```
 
 ---
 
-## 🗂️ Project Structure
+## Project Structure
 
 ```
 phishing-extension/
 ├── backend/
-│   ├── app_simple.py       # Flask API — detection engine + domain age + VirusTotal
-│   └── requirements.txt
+│   ├── detector.py           # Pure-Python heuristic + RDAP detection engine
+│   ├── app_simple.py         # Production Flask API (Render / local)
+│   ├── app.py                # Optional RandomForest ML Flask API
+│   ├── features.py           # ML feature extractor
+│   ├── train_model.py        # RandomForest training script
+│   ├── requirements.txt      # Slim API dependencies (Render)
+│   └── requirements-ml.txt   # Optional ML server dependencies
 ├── extension/
-│   ├── manifest.json       # Chrome MV3 config
-│   ├── background.js       # Service worker — URL interception + detection
-│   ├── content.js          # Content script — page inspection
-│   ├── simple_warning.html # Warning page
-│   ├── details.html        # AI Analysis Report + VirusTotal card
-│   ├── dashboard.html      # Threat dashboard with charts
-│   ├── popup.html          # Extension popup with content signals
-│   └── icons/
-├── Procfile
-├── render.yaml
-└── README.md
+│   ├── manifest.json         # Chrome MV3 config (v2.0.0)
+│   ├── local_detector.js     # Shared offline/instant JS detection engine
+│   ├── background.js         # Service worker (alarms, per-tab tracking, Layer 1-3)
+│   ├── content.js            # Content script (Layer 3 page inspection)
+│   ├── popup.html / .js      # Toolbar popup + quick scanner + toggle
+│   ├── simple_warning.html/.js # Block warning page with smart countdown
+│   ├── details.html / .js    # Security Analysis Report + VirusTotal card
+│   ├── dashboard.html / .js  # Charts, history, trusted domains, settings, exports
+│   ├── chart.umd.min.js      # Bundled Chart.js library
+│   ├── icons/                # Crisp normal + alert PNG shield icons (16-128px)
+│   └── README_EXTENSION.md   # Quick end-user extension guide
+├── tests/
+│   ├── test_detector.py      # Python detector + API route tests
+│   └── test_extension.js     # Node.js parity, manifest & XSS/security checks
+├── test_backend.py           # Stdlib smoke test for live/local API
+├── Procfile                  # Gunicorn process config
+├── render.yaml               # Render blueprint with /health check
+├── requirements.txt          # Root slim dependencies for Render
+└── LICENSE                   # MIT
 ```
 
 ---
 
-## 🚀 Deploy Your Own
+## Deploy Your Own Backend on Render
 
-1. Fork this repo
-2. Go to [render.com](https://render.com) → New Web Service → connect repo
-3. Render auto-detects `render.yaml` and deploys
-4. Add environment variable: `VT_API_KEY` = your VirusTotal API key
-5. Get free key at [virustotal.com](https://www.virustotal.com) (500 req/day free)
-
----
-
-## 🔒 Security
-
-- Rate limiting: 60 req/min on `/predict`, 10 req/min on `/virustotal` and `/report`
-- Input validation: URLs over 2048 chars rejected
-- No stack traces exposed to clients
-- CORS restricted to extension origins
-- VT API key stored as environment variable only
+1. Fork this repository.
+2. On [render.com](https://render.com), click **New → Blueprint** (or Web Service) and connect your fork.
+3. Render reads `render.yaml` (`pip install -r requirements.txt` and `gunicorn backend.app_simple:app`).
+4. Optional: add environment variable `VT_API_KEY` (free key from [virustotal.com](https://www.virustotal.com)).
+5. Paste your new backend URL into **Dashboard → Protection Settings → Backend API URL**.
 
 ---
 
-## 🛠️ Tech Stack
-
-| Layer | Technology |
-|-------|-----------|
-| Extension | Chrome MV3, Vanilla JS |
-| Content Script | Vanilla JS (page inspection) |
-| Backend | Python, Flask, Gunicorn |
-| Detection | 13-signal heuristic engine + domain age (RDAP) |
-| Threat Intel | VirusTotal API (90+ engines) |
-| Deployment | Render (free tier) |
-
----
-
-## � Accuracy
-
-Tested against 58 URLs (38 phishing + 20 legitimate):
-
-| Category | Correct | Total | Accuracy |
-|----------|---------|-------|----------|
-| Phishing | 38 | 38 | 100% |
-| Legitimate | 20 | 20 | 100% |
-| Overall | 58 | 58 | 100% |
-
----
-
-## 📄 License
+## License & Disclaimer
 
 MIT License — free to use, modify, and distribute.
 
----
-
-## ⚠️ Disclaimer
-
-PhishGuard is a security tool for educational and protective purposes. It uses heuristic detection and may not catch every phishing site. Always exercise caution online.
+PhishGuard is a defensive security tool built for educational and protective purposes. Heuristic detection reduces phishing risk but cannot guarantee 100% protection against every threat — always verify sensitive links carefully.

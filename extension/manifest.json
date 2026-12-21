@@ -1,20 +1,24 @@
 {
   "manifest_version": 3,
   "name": "PhishGuard",
-  "version": "1.2",
-  "description": "AI-powered phishing detection using a multi-signal engine. Blocks malicious sites instantly before they load.",
+  "version": "2.0.0",
+  "description": "Real-time multi-layer phishing protection using URL heuristics, page content analysis, domain age checks, and VirusTotal.",
 
   "permissions": [
     "tabs",
     "storage",
     "scripting",
-    "notifications"
+    "notifications",
+    "alarms"
   ],
   "host_permissions": [
     "https://phishing-extension-tib4.onrender.com/*",
     "http://127.0.0.1:5000/*",
-    "http://localhost:5000/*",
-    "<all_urls>"
+    "http://localhost:5000/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
   ],
 
   "background": {
@@ -37,7 +41,7 @@
       "64": "icons/icon64.png",
       "128": "icons/icon128.png"
     },
-    "default_title": "PhishGuard",
+    "default_title": "PhishGuard — Real-Time Phishing Protection",
     "default_popup": "popup.html"
   },
 
@@ -48,24 +52,6 @@
     "64": "icons/icon64.png",
     "128": "icons/icon128.png"
   },
-
-  "web_accessible_resources": [
-    {
-      "resources": [
-        "icons/*.png",
-        "simple_warning.html",
-        "simple_warning.js",
-        "warning.html",
-        "warning.js",
-        "details.html",
-        "dashboard.html",
-        "details.js",
-        "dashboard.js",
-        "style.css"
-      ],
-      "matches": ["<all_urls>"]
-    }
-  ],
 
   "options_ui": {
     "page": "dashboard.html",

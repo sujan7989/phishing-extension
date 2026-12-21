@@ -27,6 +27,10 @@ Thumbs.db
 *.log
 *.tmp
 
+# Runtime report storage
+reports.json
+backend/reports.json
+
 # Dataset (large file — don't push to GitHub)
 dataset/
 

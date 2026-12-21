@@ -1,183 +1,42 @@
-# PhishGuard Browser Extension
+# PhishGuard Browser Extension (v2.0.0)
 
-## Overview
+Quick guide for loading and using PhishGuard on Chrome, Edge, or Brave.
 
-PhishGuard is an AI-powered browser extension that protects you from phishing websites in real-time using Machine Learning.
+## Installation (No Backend Setup Required)
 
-## Features
+1. Download or clone the repository.
+2. Open `chrome://extensions/` (or `edge://extensions/`).
+3. Turn on **Developer mode** (top right).
+4. Click **Load unpacked** and select the `extension/` folder.
+5. Pin **PhishGuard** to your toolbar.
 
-✅ **Real-time Protection** - Automatically scans every URL you visit  
-✅ **AI-Powered** - Uses Random Forest ML model with 98%+ accuracy  
-✅ **User-Friendly** - Clear warnings with detailed explanations  
-✅ **Privacy-Focused** - All processing happens locally  
-✅ **Dashboard** - Track your browsing security with analytics  
-✅ **Fast** - <50ms detection time, no noticeable slowdown  
+PhishGuard connects automatically to the live API and falls back seamlessly to its built-in local detector if offline.
 
-## Installation
+## Using the Extension
 
-### For End Users
+- **Automatic Protection**: Malicious URLs are blocked before they load with a red shield icon and warning page.
+- **Pause / Resume**: Click the toolbar icon and toggle the switch in the header.
+- **Manual URL Scan**: Paste any URL into the popup input box to inspect it without opening it.
+- **Trusted Domains**: Click **Trust This Site** on a warning page, or manage your trusted list under **Dashboard → Trusted Domains**.
+- **Security Analysis**: Click **View AI Analysis & VirusTotal** for full feature breakdown, domain age, page signals, and VirusTotal results.
+- **Settings**: Open **Dashboard → Protection Settings** to configure content analysis, notifications, warning countdown timer, or a custom local backend URL.
+- **Export History**: Download scan history as **CSV** or print/save as **PDF** from the Dashboard.
 
-1. **Download** the extension package
-2. **Extract** to a folder
-3. **Open Chrome** and go to `chrome://extensions/`
-4. **Enable** "Developer mode" (top-right toggle)
-5. **Click** "Load unpacked"
-6. **Select** the extension folder
-7. **Done!** PhishGuard icon appears in toolbar
+## Optional: Run Backend Locally
 
-### Backend Setup (Required)
-
-The extension requires a local backend server:
-
-1. **Install Python** 3.7+ from python.org
-2. **Open terminal** in project folder
-3. **Install dependencies:**
-   ```bash
-   cd backend
-   pip install -r requirements.txt
-   ```
-4. **Train model** (first time only):
-   ```bash
-   python train_model.py
-   ```
-5. **Start backend:**
-   ```bash
-   python app.py
-   ```
-6. **Keep terminal open** while using extension
-
-## How to Use
-
-### Automatic Protection
-
-Simply browse the web normally. PhishGuard will:
-- Analyze every URL automatically
-- Block phishing sites with a warning page
-- Allow legitimate sites without interruption
-
-### Manual Check
-
-1. Click the PhishGuard icon in toolbar
-2. View current page status
-3. See risk probability
-4. Access dashboard for history
-
-### Dashboard
-
-1. Click PhishGuard icon
-2. Click "📊 Open Dashboard"
-3. View:
-   - Total URLs scanned
-   - Phishing attempts blocked
-   - Interactive charts
-   - Complete history
-   - Reported sites
-
-### Report Suspicious Sites
-
-1. Click PhishGuard icon
-2. Click "🚨 Report Site"
-3. Site is logged and sent to backend
-
-## What Gets Blocked?
-
-### ⚠️ Phishing URLs (Blocked)
-- Fake login pages
-- Sites with suspicious keywords (verify, login, secure, update)
-- URLs using IP addresses
-- Sites with unusual patterns
-- High randomness in URL structure
-
-**Examples:**
-- `http://secure-login-verify.com`
-- `http://paypal-verify-account.com`
-- `http://192.168.1.1/login`
-
-### ✅ Legitimate URLs (Allowed)
-- Popular websites (Google, Facebook, Amazon, etc.)
-- Trusted domains with HTTPS
-- Clean URL structure
-- No suspicious patterns
-
-**Examples:**
-- `https://www.google.com`
-- `https://www.facebook.com`
-- `https://www.github.com`
-
-## Technical Details
-
-### Architecture
-- **Extension:** Manifest V3, Service Worker
-- **Backend:** Flask API with scikit-learn
-- **Model:** Random Forest (300 trees, 20 features)
-- **Performance:** <50ms prediction, <1% CPU usage
-
-### Features Analyzed
-- URL length and structure
-- Domain characteristics
-- Security indicators (HTTPS, IP, etc.)
-- Suspicious keywords
-- Entropy (randomness)
-- Special characters and encoding
-
-### Privacy
-- ✅ All processing happens locally
-- ✅ No data sent to external servers
-- ✅ No tracking or analytics
-- ✅ Open source code
-
-## Troubleshooting
-
-### "Backend offline" error
-
-**Solution:** Start the backend server
 ```bash
-cd backend
-python app.py
+pip install -r requirements.txt
+python backend/app_simple.py
 ```
 
-### Extension not working
+The extension automatically detects `http://127.0.0.1:5000` if the live API is unreachable, or you can enter `http://127.0.0.1:5000` in **Dashboard → Protection Settings**.
 
-**Solution:**
-1. Check backend is running
-2. Reload extension in `chrome://extensions/`
-3. Clear extension data:
-   ```javascript
-   // In browser console (F12)
-   chrome.storage.local.clear()
-   ```
+## Privacy
 
-### Model not found
-
-**Solution:** Train the model
-```bash
-cd backend
-python train_model.py
-```
-
-### Sites loading slowly
-
-**Solution:** Backend might be slow. Check:
-- Backend terminal for errors
-- Model is loaded successfully
-- No other processes using port 5000
-
-## Support
-
-- **Documentation:** See main README.md
-- **Issues:** Check browser console (F12) for errors
-- **Backend Logs:** Check terminal running backend
-
-## Version
-
-**Version:** 1.1  
-**Manifest:** Version 3  
-**Compatibility:** Chrome 88+, Edge 88+  
+- Safe domains and local dev hosts (`localhost`, `127.0.0.1`) are skipped before making any API request.
+- History, trusted domains, and settings are stored locally inside `chrome.storage.local`.
+- No `<all_urls>` host permission and no exposed `web_accessible_resources`.
 
 ## License
 
-MIT License - See LICENSE file
-
----
-
-**Stay safe online with PhishGuard! 🛡️**
+MIT — see root `LICENSE` file.

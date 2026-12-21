@@ -2,105 +2,113 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>📊 AI Analysis Report — PhishGuard</title>
+  <title>AI Analysis Report — PhishGuard</title>
+  <link rel="icon" href="icons/icon32.png" type="image/png" />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       font-family: "Segoe UI", Arial, sans-serif;
       background: linear-gradient(135deg, #e8f0fe, #f5f7fa);
       min-height: 100vh;
-      padding: 30px 20px;
+      padding: 28px 18px;
       color: #222;
     }
     .box {
       background: #fff;
       border-radius: 16px;
-      padding: 32px;
-      max-width: 860px;
+      padding: 30px;
+      max-width: 880px;
       margin: 0 auto;
-      box-shadow: 0 8px 32px rgba(0,0,0,0.12);
-      animation: fadeIn 0.5s ease-out;
+      box-shadow: 0 8px 32px rgba(0,0,0,0.1);
     }
-    @keyframes fadeIn {
-      from { opacity: 0; transform: translateY(20px); }
-      to   { opacity: 1; transform: translateY(0); }
-    }
-    .header { text-align: center; margin-bottom: 28px; }
-    .header .icon { font-size: 52px; }
-    .header h2 { font-size: 24px; color: #1a237e; margin: 10px 0 4px; }
-    .header p { font-size: 14px; color: #666; }
+    .header { text-align: center; margin-bottom: 24px; }
+    .header img { width: 48px; height: 48px; }
+    .header h2 { font-size: 23px; color: #1a237e; margin: 8px 0 4px; }
+    .header p { font-size: 13px; color: #666; }
+
     .summary-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-      gap: 14px;
-      margin-bottom: 28px;
+      grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+      gap: 12px;
+      margin-bottom: 24px;
     }
     .summary-card {
       background: #f8f9ff;
       border: 1px solid #dde3f5;
       border-radius: 10px;
-      padding: 14px 16px;
+      padding: 13px 15px;
     }
     .summary-card .s-label {
-      font-size: 11px;
-      font-weight: 700;
-      text-transform: uppercase;
-      color: #888;
-      letter-spacing: 0.5px;
-      margin-bottom: 6px;
+      font-size: 11px; font-weight: 700; text-transform: uppercase;
+      color: #888; letter-spacing: 0.4px; margin-bottom: 5px;
     }
     .summary-card .s-value {
-      font-size: 15px;
-      font-weight: 600;
-      color: #1a237e;
-      word-break: break-all;
+      font-size: 14px; font-weight: 600; color: #1a237e; word-break: break-word;
     }
     .summary-card.danger { border-color: #ef9a9a; background: #fff5f5; }
     .summary-card.danger .s-value { color: #c62828; }
-    .risk-bar-wrap {
-      background: #eee;
-      border-radius: 8px;
-      height: 12px;
-      overflow: hidden;
-      margin-top: 8px;
-    }
-    .risk-bar { height: 100%; border-radius: 8px; transition: width 0.9s ease; }
+    .summary-card.safe { border-color: #a5d6a7; background: #f1f8e9; }
+    .summary-card.safe .s-value { color: #2e7d32; }
+
+    .risk-bar-wrap { background: #eee; border-radius: 8px; height: 11px; overflow: hidden; margin-top: 8px; }
+    .risk-bar { height: 100%; border-radius: 8px; transition: width 0.7s ease; }
+
     .section-title {
-      font-size: 16px;
-      font-weight: 700;
-      color: #1a237e;
-      margin-bottom: 12px;
-      padding-bottom: 6px;
+      font-size: 15px; font-weight: 700; color: #1a237e;
+      margin-bottom: 10px; padding-bottom: 6px;
       border-bottom: 2px solid #e8eaf6;
     }
-    table { width: 100%; border-collapse: collapse; font-size: 14px; }
-    th, td { border: 1px solid #e0e0e0; padding: 10px 12px; text-align: left; }
-    th { background: #e8eaf6; color: #1a237e; font-weight: 700; font-size: 13px; }
-    tr:nth-child(even) td { background: #fafafa; }
-    .badge { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 12px; font-weight: 600; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { border: 1px solid #e0e4f0; padding: 9px 12px; text-align: left; word-break: break-word; }
+    th { background: #e8eaf6; color: #1a237e; font-weight: 700; }
+    tr:nth-child(even) td { background: #fafbff; }
+
+    .badge { display: inline-block; padding: 2px 9px; border-radius: 12px; font-size: 12px; font-weight: 600; }
     .badge-yes  { background: #ffebee; color: #c62828; }
     .badge-no   { background: #e8f5e9; color: #2e7d32; }
-    .badge-warn { background: #fff8e1; color: #f57f17; }
-    .footer-btns {
+    .badge-warn { background: #fff8e1; color: #e65100; }
+
+    .card-panel {
+      background: #f8f9ff;
+      border: 1px solid #dde3f5;
+      border-radius: 12px;
+      padding: 15px 18px;
+      font-size: 13px;
+      color: #444;
+      line-height: 1.7;
+    }
+    .vt-panel {
       display: flex;
-      gap: 12px;
-      justify-content: center;
-      margin-top: 28px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
       flex-wrap: wrap;
     }
-    button {
-      padding: 12px 24px;
-      border: none;
-      border-radius: 10px;
-      font-size: 15px;
+    .vt-link {
+      display: none;
+      padding: 8px 14px;
+      background: #1565c0;
+      color: #fff;
+      border-radius: 8px;
+      font-size: 13px;
       font-weight: 600;
-      cursor: pointer;
-      transition: transform 0.15s, opacity 0.15s;
+      text-decoration: none;
     }
-    button:hover { opacity: 0.88; transform: scale(1.03); }
+    .vt-link:hover { background: #0d47a1; }
+
+    .footer-btns { display: flex; gap: 10px; justify-content: center; margin-top: 24px; flex-wrap: wrap; }
+    button {
+      padding: 11px 22px; border: none; border-radius: 10px;
+      font-size: 14px; font-weight: 600; cursor: pointer;
+    }
+    button:hover:not(:disabled) { opacity: 0.9; }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
     .btn-back   { background: #1565c0; color: #fff; }
-    .btn-report { background: #f9a825; color: #000; }
-    .timestamp { text-align: center; font-size: 12px; color: #aaa; margin-top: 16px; }
+    .btn-dash   { background: #2e7d32; color: #fff; }
+    .btn-report { background: #f9a825; color: #111; }
+    .timestamp { text-align: center; font-size: 12px; color: #999; margin-top: 14px; }
+
     @media (max-width: 600px) {
       .box { padding: 20px 14px; }
       .footer-btns { flex-direction: column; }
@@ -111,75 +119,66 @@
 <body>
   <div class="box">
     <div class="header">
-      <div class="icon">🤖</div>
-      <h2>AI Analysis Report</h2>
-      <p>PhishGuard detected the following threats on this site.</p>
+      <img src="icons/icon64.png" alt="PhishGuard" />
+      <h2>Security Analysis Report</h2>
+      <p>Multi-signal URL, domain age, page content, and VirusTotal breakdown.</p>
     </div>
 
     <div class="summary-grid">
-      <div class="summary-card danger">
-        <div class="s-label">Blocked URL</div>
+      <div class="summary-card" id="urlCard">
+        <div class="s-label">Analyzed URL</div>
         <div class="s-value" id="detailUrl">Loading...</div>
       </div>
-      <div class="summary-card danger">
+      <div class="summary-card" id="verdictCard">
         <div class="s-label">Verdict</div>
         <div class="s-value" id="detailVerdict">—</div>
       </div>
       <div class="summary-card">
         <div class="s-label">Risk Score</div>
         <div class="s-value" id="detailProb">—</div>
-        <div class="risk-bar-wrap">
-          <div class="risk-bar" id="detailBar" style="width:0%"></div>
-        </div>
+        <div class="risk-bar-wrap"><div class="risk-bar" id="detailBar" style="width:0%"></div></div>
       </div>
       <div class="summary-card">
-        <div class="s-label">Reason</div>
+        <div class="s-label">Primary Reason</div>
         <div class="s-value" id="detailReason">—</div>
       </div>
     </div>
 
-    <div class="section-title">🔍 AI Feature Breakdown</div>
-    <table>
-      <thead><tr><th>Feature</th><th>Value</th></tr></thead>
-      <tbody id="featuresBody">
-        <tr><td colspan="2" style="text-align:center;color:#888;">Loading features…</td></tr>
-      </tbody>
-    </table>
-
-    <!-- Content Analysis Card -->
-    <div style="margin-top:24px;" id="contentSection" style="display:none;">
-      <div class="section-title">🔎 Page Content Analysis</div>
-      <div id="contentCard" style="
-        background:#f8f9ff;border:1px solid #dde3f5;border-radius:12px;
-        padding:16px 20px;font-size:14px;color:#555;line-height:1.8;">
-        <span style="color:#aaa;">Analyzing page content...</span>
-      </div>
+    <div class="section-title">Feature Breakdown</div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Signal</th><th>Value</th></tr></thead>
+        <tbody id="featuresBody">
+          <tr><td colspan="2" style="text-align:center;color:#888;">Loading features...</td></tr>
+        </tbody>
+      </table>
     </div>
 
-    <!-- VirusTotal Intelligence Card -->
-    <div style="margin-top:24px;">
-      <div class="section-title">🦠 VirusTotal Intelligence</div>      <div id="vtCard" style="
-        background:#f8f9ff;border:1px solid #dde3f5;border-radius:12px;
-        padding:18px 20px;display:flex;align-items:center;gap:18px;flex-wrap:wrap;">
-        <div style="font-size:36px;">🔬</div>
-        <div style="flex:1;">
-          <div id="vtStatus" style="font-size:15px;font-weight:600;color:#555;">Checking VirusTotal...</div>
-          <div id="vtEngines" style="font-size:13px;color:#888;margin-top:4px;"></div>
+    <div style="margin-top:22px; display:none;" id="contentSection">
+      <div class="section-title">Page Content &amp; Domain Signals</div>
+      <div id="contentCard" class="card-panel">Analyzing signals...</div>
+    </div>
+
+    <div style="margin-top:22px;">
+      <div class="section-title">VirusTotal Intelligence</div>
+      <div id="vtCard" class="card-panel vt-panel">
+        <div>
+          <div id="vtStatus" style="font-size:14px;font-weight:600;color:#444;">Checking VirusTotal...</div>
+          <div id="vtEngines" style="font-size:12px;color:#666;margin-top:4px;"></div>
         </div>
-        <a id="vtLink" href="#" target="_blank" style="
-          display:none;padding:8px 16px;background:#1565c0;color:#fff;
-          border-radius:8px;font-size:13px;font-weight:600;text-decoration:none;">
-          View Full Report ↗
-        </a>
+        <a id="vtLink" class="vt-link" href="#" target="_blank" rel="noopener noreferrer">View Full Report</a>
       </div>
     </div>
 
     <div class="footer-btns">
-      <button id="backBtn"   class="btn-back">⬅ Back to Warning</button>
-      <button id="reportBtn" class="btn-report">🚨 Report This Site</button>
+      <button id="backBtn"   class="btn-back">Back</button>
+      <button id="dashBtn"   class="btn-dash">Open Dashboard</button>
+      <button id="reportBtn" class="btn-report">Report This Site</button>
     </div>
     <div class="timestamp" id="timestamp"></div>
   </div>
+
+  <script src="local_detector.js"></script>
   <script src="details.js"></script>
 </body>
 </html>

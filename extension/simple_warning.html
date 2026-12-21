@@ -1,14 +1,15 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <title>🛡️ PhishGuard — Threat Blocked</title>
+  <meta charset="UTF-8" />
+  <title>PhishGuard — Threat Blocked</title>
+  <link rel="icon" href="icons/icon-alert32.png" type="image/png" />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
 
     body {
       font-family: "Segoe UI", Arial, sans-serif;
-      background: linear-gradient(135deg, #b71c1c, #e53935);
+      background: linear-gradient(135deg, #8e0000, #d32f2f);
       min-height: 100vh;
       display: flex;
       justify-content: center;
@@ -19,132 +20,101 @@
     .card {
       background: #fff;
       border-radius: 16px;
-      padding: 36px 32px;
-      max-width: 520px;
+      padding: 34px 30px;
+      max-width: 540px;
       width: 100%;
-      box-shadow: 0 12px 40px rgba(0,0,0,0.35);
-      animation: slideUp 0.5s ease-out;
+      box-shadow: 0 14px 42px rgba(0,0,0,0.35);
+      animation: slideUp 0.35s ease-out;
     }
 
     @keyframes slideUp {
-      from { opacity: 0; transform: translateY(30px); }
+      from { opacity: 0; transform: translateY(18px); }
       to   { opacity: 1; transform: translateY(0); }
     }
 
-    .shield {
-      text-align: center;
-      font-size: 56px;
-      margin-bottom: 10px;
-      animation: pulse 1.2s ease-in-out infinite;
-    }
+    .shield { text-align: center; margin-bottom: 12px; }
+    .shield img { width: 64px; height: 64px; }
 
-    @keyframes pulse {
-      0%   { transform: scale(1);    filter: drop-shadow(0 0 0px #e53935); }
-      50%  { transform: scale(1.12); filter: drop-shadow(0 0 14px #e53935); }
-      100% { transform: scale(1);    filter: drop-shadow(0 0 0px #e53935); }
-    }
+    h1 { text-align: center; font-size: 22px; color: #b71c1c; margin-bottom: 6px; }
+    .subtitle { text-align: center; font-size: 14px; color: #555; margin-bottom: 14px; }
 
-    .countdown {
-      text-align: center;
+    .countdown-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      margin-bottom: 18px;
       font-size: 13px;
       color: #c62828;
       font-weight: 600;
-      margin-bottom: 16px;
-      letter-spacing: 0.3px;
     }
-
-    h1 {
-      text-align: center;
-      font-size: 22px;
-      color: #c62828;
-      margin-bottom: 6px;
+    .cancel-timer {
+      background: none;
+      border: 1px solid #ef9a9a;
+      color: #b71c1c;
+      border-radius: 6px;
+      padding: 2px 8px;
+      font-size: 11px;
+      cursor: pointer;
     }
-
-    .subtitle {
-      text-align: center;
-      font-size: 14px;
-      color: #666;
-      margin-bottom: 24px;
-    }
+    .cancel-timer:hover { background: #ffebee; }
 
     .info-block {
       background: #fff8f8;
-      border-left: 4px solid #e53935;
+      border-left: 4px solid #d32f2f;
       border-radius: 6px;
       padding: 12px 14px;
       margin-bottom: 12px;
-      word-break: break-all;
+      word-break: break-word;
     }
-
     .info-block .label {
-      font-size: 11px;
-      font-weight: 700;
-      text-transform: uppercase;
-      color: #999;
-      margin-bottom: 4px;
-      letter-spacing: 0.5px;
+      font-size: 11px; font-weight: 700; text-transform: uppercase;
+      color: #888; margin-bottom: 4px; letter-spacing: 0.5px;
     }
+    .info-block .value { font-size: 14px; color: #222; font-weight: 500; }
 
-    .info-block .value {
-      font-size: 14px;
-      color: #222;
-      font-weight: 500;
+    .copy-btn {
+      margin-top: 8px;
+      padding: 5px 12px;
+      font-size: 12px;
+      border: none;
+      border-radius: 6px;
+      background: #e0e0e0;
+      color: #333;
+      cursor: pointer;
+      font-weight: 600;
     }
+    .copy-btn:hover { background: #d5d5d5; }
 
     .risk-bar-wrap {
       background: #eee;
       border-radius: 8px;
-      height: 10px;
+      height: 11px;
       overflow: hidden;
       margin-top: 8px;
     }
+    .risk-bar { height: 100%; border-radius: 8px; transition: width 0.7s ease; background: #d32f2f; }
+    .risk-label { font-size: 12px; color: #d32f2f; font-weight: 700; margin-top: 5px; text-align: right; }
 
-    .risk-bar {
-      height: 100%;
-      border-radius: 8px;
-      transition: width 0.8s ease;
-      background: #e53935;
-    }
-
-    .risk-label {
-      font-size: 12px;
-      color: #e53935;
-      font-weight: 700;
-      margin-top: 4px;
-      text-align: right;
-    }
-
-    .buttons {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      margin-top: 24px;
-    }
-
-    button {
-      padding: 13px;
+    .buttons { display: flex; flex-direction: column; gap: 10px; margin-top: 22px; }
+    .action-btn {
+      padding: 12px;
       border: none;
       border-radius: 10px;
-      font-size: 15px;
+      font-size: 14px;
       font-weight: 600;
       cursor: pointer;
-      transition: transform 0.15s ease, opacity 0.15s ease;
+      transition: opacity 0.15s;
     }
-
-    button:hover { opacity: 0.88; transform: scale(1.02); }
-
-    .btn-back      { background: #c62828; color: #fff; }
+    .action-btn:hover:not(:disabled) { opacity: 0.9; }
+    .action-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .btn-back      { background: #b71c1c; color: #fff; }
     .btn-details   { background: #1565c0; color: #fff; }
     .btn-dashboard { background: #2e7d32; color: #fff; }
-    .btn-trust     { background: #6a1b9a; color: #fff; }
-    .btn-report    { background: #f9a825; color: #000; }
+    .btn-trust     { background: #5e35b1; color: #fff; }
+    .btn-report    { background: #f9a825; color: #111; }
 
-    .footer-note {
-      text-align: center;
-      font-size: 12px;
-      color: #aaa;
-      margin-top: 18px;
-    }
+    .footer-note { text-align: center; font-size: 12px; color: #999; margin-top: 18px; }
 
     @media (max-width: 480px) {
       .card { padding: 24px 18px; }
@@ -153,16 +123,20 @@
   </style>
 </head>
 <body>
-  <div class="card">
-    <div class="shield">🛡️</div>
+  <div class="card" id="warningCard" role="alert" aria-live="assertive">
+    <div class="shield"><img src="icons/icon-alert128.png" alt="Warning Shield" /></div>
     <h1>Phishing Site Detected</h1>
-    <p class="subtitle">PhishGuard blocked this site to protect you.</p>
-    <p class="countdown" id="countdown">Closing tab in 15 seconds...</p>
+    <p class="subtitle">PhishGuard blocked this site before it could harm you.</p>
+
+    <div class="countdown-row" id="countdownRow">
+      <span id="countdown">Stay safe — do not proceed.</span>
+      <button id="cancelTimerBtn" class="cancel-timer" style="display:none;">Keep open</button>
+    </div>
 
     <div class="info-block">
       <div class="label">Blocked URL</div>
       <div class="value" id="blockedUrl">Loading...</div>
-      <button id="copyUrlBtn" style="margin-top:8px;padding:5px 12px;font-size:12px;border:none;border-radius:6px;background:#e0e0e0;color:#333;cursor:pointer;font-weight:600;">📋 Copy URL</button>
+      <button id="copyUrlBtn" class="copy-btn">Copy URL</button>
     </div>
 
     <div class="info-block">
@@ -172,21 +146,19 @@
 
     <div class="info-block">
       <div class="label">Risk Score</div>
-      <div class="risk-bar-wrap">
-        <div class="risk-bar" id="riskBar" style="width:0%"></div>
-      </div>
+      <div class="risk-bar-wrap"><div class="risk-bar" id="riskBar" style="width:0%"></div></div>
       <div class="risk-label" id="riskLabel">0%</div>
     </div>
 
     <div class="buttons">
-      <button id="goBackBtn"    class="btn-back">⬅ Go Back to Safety</button>
-      <button id="detailsBtn"   class="btn-details">🤖 View AI Analysis</button>
-      <button id="dashboardBtn" class="btn-dashboard">📊 Open Dashboard</button>
-      <button id="trustBtn"     class="btn-trust">✅ Trust This Site</button>
-      <button id="reportBtn"    class="btn-report">🚨 Report This Site</button>
+      <button id="goBackBtn"    class="action-btn btn-back">Go Back to Safety</button>
+      <button id="detailsBtn"   class="action-btn btn-details">View AI Analysis &amp; VirusTotal</button>
+      <button id="dashboardBtn" class="action-btn btn-dashboard">Open Dashboard</button>
+      <button id="trustBtn"     class="action-btn btn-trust">Trust This Site</button>
+      <button id="reportBtn"    class="action-btn btn-report">Report This Site</button>
     </div>
 
-    <p class="footer-note">Powered by PhishGuard AI · Stay safe online</p>
+    <p class="footer-note">Powered by PhishGuard · Stay safe online</p>
   </div>
 
   <script src="simple_warning.js" defer></script>
