@@ -127,7 +127,30 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   runDemoBtn?.addEventListener("click", () => {
-    chrome.runtime.sendMessage({ action: "runDemo" });
+    const demoUrl = "http://paypal-verify-demo.fake/login";
+    const localRes = quickLocalCheck(demoUrl);
+    const detId = `det_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const record = {
+      id: detId,
+      url: demoUrl,
+      reason: localRes.reason,
+      probability: localRes.probability,
+      rawScore: localRes.rawScore,
+      prediction: "phishing",
+      features: localRes.features,
+      breakdown: localRes.breakdown,
+      source: "demo",
+      savedAt: Date.now(),
+    };
+    chrome.storage.local.get({ detectionRecords: {} }, (res) => {
+      const records = { ...(res.detectionRecords || {}) };
+      records[detId] = record;
+      chrome.storage.local.set({ detectionRecords: records, lastDetection: record }, () => {
+        chrome.tabs.create({
+          url: `${chrome.runtime.getURL("simple_warning.html")}?id=${encodeURIComponent(detId)}`,
+        });
+      });
+    });
   });
 
   function render() {

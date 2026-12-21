@@ -333,7 +333,37 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   testDemoBtn?.addEventListener("click", () => {
-    chrome.runtime.sendMessage({ action: "runDemo" }, () => window.close());
+    const demoUrl = "http://paypal-verify-demo.fake/login";
+    const localRes = quickLocalCheck(demoUrl);
+    const detId = `det_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const record = {
+      id: detId,
+      url: demoUrl,
+      reason: localRes.reason,
+      probability: localRes.probability,
+      rawScore: localRes.rawScore,
+      prediction: "phishing",
+      features: localRes.features,
+      breakdown: localRes.breakdown,
+      source: "demo",
+      savedAt: Date.now(),
+    };
+    testDemoBtn.disabled = true;
+    testDemoBtn.textContent = "Opening demo...";
+    chrome.storage.local.get({ detectionRecords: {} }, (res) => {
+      const records = { ...(res.detectionRecords || {}) };
+      records[detId] = record;
+      chrome.storage.local.set({ detectionRecords: records, lastDetection: record }, () => {
+        chrome.tabs.create(
+          { url: `${chrome.runtime.getURL("simple_warning.html")}?id=${encodeURIComponent(detId)}` },
+          () => {
+            testDemoBtn.disabled = false;
+            testDemoBtn.textContent = "Test Protection →";
+            window.close();
+          }
+        );
+      });
+    });
   });
 
   async function runManualScan() {

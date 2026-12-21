@@ -360,7 +360,7 @@ function redirectToWarning(tabId, detId) {
 }
 
 // ── Built-in Safe Demo Flow ───────────────────────────────────
-async function runDemoWarning(senderTabId = null) {
+async function runDemoWarning() {
   const demoUrl = "http://paypal-verify-demo.fake/login";
   const localRes = quickLocalCheck(demoUrl);
   const detId = makeDetectionId();
@@ -377,11 +377,8 @@ async function runDemoWarning(senderTabId = null) {
   };
   await saveDetectionRecord(detId, record);
   const warningUrl = `${chrome.runtime.getURL("simple_warning.html")}?id=${encodeURIComponent(detId)}`;
-  if (senderTabId) {
-    chrome.tabs.update(senderTabId, { url: warningUrl }).catch(() => {});
-  } else {
-    chrome.tabs.create({ url: warningUrl }).catch(() => {});
-  }
+  await chrome.tabs.create({ url: warningUrl });
+  return detId;
 }
 
 // ── Right-click Context Menu Scan ─────────────────────────────
@@ -664,7 +661,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.action === "runDemo") {
-    runDemoWarning(sender.tab?.id || null).then(() => sendResponse({ ok: true }));
+    runDemoWarning()
+      .then((detId) => sendResponse({ ok: true, id: detId }))
+      .catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
     return true;
   }
 
