@@ -108,6 +108,8 @@ test("manifest.json is valid MV3 with hardened permissions and existing assets",
   const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, "manifest.json"), "utf8"));
   assert.equal(manifest.manifest_version, 3);
   assert.ok(manifest.permissions.includes("alarms"));
+  assert.ok(manifest.permissions.includes("contextMenus"));
+  assert.ok(manifest.permissions.includes("webNavigation"));
   assert.ok(!manifest.host_permissions.includes("<all_urls>"));
   assert.equal(manifest.web_accessible_resources, undefined);
 
@@ -146,7 +148,22 @@ test("all extension JS files pass syntax check and avoid innerHTML sinks", () =>
     const src = fs.readFileSync(full, "utf8");
     assert.ok(!/\.innerHTML\s*=/.test(src), `Unsafe innerHTML assignment found in ${file}`);
     assert.ok(!/\.outerHTML\s*=/.test(src), `Unsafe outerHTML assignment found in ${file}`);
+    assert.ok(!/\balert\s*\(/.test(src), `Blocking alert() found in ${file}`);
+    assert.ok(!/\bconfirm\s*\(/.test(src), `Blocking confirm() found in ${file}`);
   }
+});
+
+test("breakdown score attribution sums to rawScore and detects homographs/shorteners", () => {
+  const res = detector.quickLocalCheck("http://paypal-verify.tk/login");
+  assert.equal(res.isPhishing, true);
+  assert.equal(res.probability, Math.min(res.rawScore, 100));
+  const sum = res.breakdown.reduce((acc, b) => acc + b.points, 0);
+  assert.equal(sum, res.rawScore);
+
+  const homo = detector.quickLocalCheck("https://p\u0430ypal.com/login");
+  assert.ok(homo.features["Punycode / IDN"].startsWith("Yes"));
+  assert.equal(detector.isShortenerUrl("https://bit.ly/demo"), true);
+  assert.equal(detector.isShortenerUrl("https://github.com/sujan7989"), false);
 });
 
 test("HTML pages have no duplicate style attributes and valid script refs", () => {
@@ -172,7 +189,7 @@ test("content.js detects credential-theft spoofing without false positives", () 
   const vm = require("node:vm");
   const code = fs.readFileSync(path.join(EXT_DIR, "content.js"), "utf8");
 
-  function runContentCase({ href, title = "", forms = [], scripts = [], iframes = [], hasPw = false }) {
+  function runContentCase({ href, title = "", forms = [], scripts = [], iframes = [], anchors = [], hasPw = false }) {
     let sent = null;
     const ctx = {
       URL,
@@ -194,6 +211,7 @@ test("content.js detects credential-theft spoofing without false positives", () 
           if (sel === "form") return forms;
           if (sel === "iframe") return iframes;
           if (sel === "script[src]") return scripts;
+          if (sel === "a[href]") return anchors;
           return [];
         },
       },
@@ -252,4 +270,16 @@ test("content.js detects credential-theft spoofing without false positives", () 
   assert.equal(phishRes.signals.suspiciousScripts, 1);
   assert.equal(phishRes.signals.titleSpoofing, "paypal");
   assert.ok(phishRes.riskScore >= 65);
+
+  // Anchor-text spoofing: displays paypal.com while linking to evil.xyz
+  const spoofLink = { getAttribute: () => "http://evil-collector.xyz/login", textContent: "https://paypal.com/verify", style: {}, dataset: {} };
+  const safeSubLink = { getAttribute: () => "https://accounts.google.com/signin", textContent: "https://google.com", style: {}, dataset: {} };
+  const anchorRes = runContentCase({
+    href: "https://newsletter.example.org/mail",
+    title: "Newsletter",
+    anchors: [spoofLink, safeSubLink],
+  });
+  assert.equal(anchorRes.signals.anchorMismatches, 1);
+  assert.ok(spoofLink.style.outline.includes("dashed"));
+  assert.equal(safeSubLink.style.outline, undefined);
 });

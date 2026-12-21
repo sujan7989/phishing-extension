@@ -1,15 +1,17 @@
 {
   "manifest_version": 3,
   "name": "PhishGuard",
-  "version": "2.0.0",
-  "description": "Real-time multi-layer phishing protection using URL heuristics, page content analysis, domain age checks, and VirusTotal.",
+  "version": "2.5.0",
+  "description": "Real-time multi-layer phishing protection with instant heuristics, domain age, page & link spoofing checks, context-menu scanning, and VirusTotal.",
 
   "permissions": [
     "tabs",
     "storage",
     "scripting",
     "notifications",
-    "alarms"
+    "alarms",
+    "contextMenus",
+    "webNavigation"
   ],
   "host_permissions": [
     "https://phishing-extension-tib4.onrender.com/*",

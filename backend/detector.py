@@ -1,7 +1,8 @@
 """
-PhishGuard Detection Engine — shared pure-Python heuristic scorer.
-Works with tldextract when installed (production) and gracefully falls back
-to a built-in multi-part public-suffix parser for offline/minimal environments.
+PhishGuard Detection Engine (v2.2.0) — pure-Python heuristic scorer.
+Returns exact per-signal score attribution (`breakdown`), supports mixed-script
+Unicode homograph detection, multi-part public suffixes, shared hosting
+platforms, and optional cached RDAP domain age + public threat feed lookup.
 """
 
 from collections import OrderedDict
@@ -9,8 +10,11 @@ from datetime import datetime, timezone
 import ipaddress
 import json
 import re
+import socket
 import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from urllib.parse import urlparse
 
@@ -22,12 +26,10 @@ except Exception:
 
 # ─────────────────────────────────────────────
 # KNOWN SAFE DOMAINS — never flag these
-# Matched by exact hostname OR subdomain suffix (e.g. ".google.com")
-# NOTE: Do NOT add shared user-content hosts (github.io, vercel.app,
-# netlify.app, onrender.com, pages.dev, etc.) because attackers host there.
+# Do NOT add shared user-content hosts (github.io, vercel.app,
+# netlify.app, onrender.com, pages.dev, etc.).
 # ─────────────────────────────────────────────
 SAFE_DOMAINS = {
-    # Core tech & search
     "google.com", "google.co.in", "google.co.uk", "google.com.au",
     "googleapis.com", "googleusercontent.com", "gstatic.com",
     "youtube.com", "youtu.be", "facebook.com", "fb.com", "twitter.com", "x.com",
@@ -44,18 +46,15 @@ SAFE_DOMAINS = {
     "stripe.com", "stripe.dev", "auth0.com", "okta.com",
     "twitch.tv", "discord.com", "discord.gg", "spotify.com",
     "pinterest.com", "tumblr.com", "quora.com", "medium.com",
-    # News & media
     "nytimes.com", "bbc.com", "bbc.co.uk", "cnn.com", "reuters.com",
     "theguardian.com", "ndtv.com", "timesofindia.com", "thehindu.com",
     "indiatimes.com", "hindustantimes.com", "indianexpress.com",
     "techcrunch.com", "theverge.com", "wired.com", "arstechnica.com",
-    # Productivity & cloud
     "office.com", "live.com", "outlook.com", "hotmail.com", "gmail.com",
     "cloudflare.com", "cloudflare.net", "amazonaws.com", "azure.com",
     "heroku.com", "ilovepdf.com", "smallpdf.com", "canva.com", "figma.com",
     "notion.so", "notion.com", "linear.app", "trello.com", "slack.com",
     "slack-edge.com", "atlassian.com", "jira.com", "confluence.com",
-    # Dev & learning
     "npmjs.com", "pypi.org", "docker.com", "vercel.com", "netlify.com",
     "digitalocean.com", "render.com", "railway.app", "fly.io", "supabase.com",
     "mongodb.com", "postgresql.org", "mysql.com", "mozilla.org",
@@ -63,20 +62,16 @@ SAFE_DOMAINS = {
     "nodejs.org", "python.org", "leetcode.com", "hackerrank.com",
     "coursera.org", "udemy.com", "edx.org", "khanacademy.org",
     "arxiv.org", "ieee.org", "acm.org",
-    # Shopping & finance
     "flipkart.com", "myntra.com", "snapdeal.com", "paytm.com", "phonepe.com",
     "gpay.com", "razorpay.com", "visa.com", "mastercard.com",
     "bankofamerica.com", "chase.com", "wellsfargo.com", "citibank.com",
     "hsbc.com", "barclays.co.uk", "hdfcbank.com", "icicibank.com",
     "sbi.co.in", "axisbank.com", "kotak.com",
-    # Gaming & entertainment
     "steampowered.com", "epicgames.com", "imdb.com", "goodreads.com",
-    # Email & hosting
     "icloud.com", "protonmail.com", "proton.me", "tutanota.com", "tuta.com",
     "godaddy.com", "namecheap.com", "bluehost.com",
 }
 
-# Multi-label country/public suffixes for stdlib fallback parser
 MULTI_PART_SUFFIXES = {
     "co.uk", "org.uk", "gov.uk", "ac.uk", "me.uk",
     "com.au", "net.au", "org.au", "edu.au", "gov.au",
@@ -89,9 +84,6 @@ MULTI_PART_SUFFIXES = {
     "com.pk", "com.ng", "com.eg", "eu.org",
 }
 
-# Shared hosting platforms — treat subdomain label immediately before these
-# as the effective site domain so e.g. paypal-verify.vercel.app is inspected
-# as domain="paypal-verify", suffix="vercel.app".
 SHARED_HOSTING_SUFFIXES = {
     "github.io", "gitlab.io", "vercel.app", "netlify.app", "pages.dev",
     "workers.dev", "onrender.com", "herokuapp.com", "web.app",
@@ -99,8 +91,6 @@ SHARED_HOSTING_SUFFIXES = {
     "s3.amazonaws.com", "glitch.me", "replit.app", "surge.sh", "fly.dev",
 }
 
-# High-abuse TLDs (excluded mainstream legitimate TLDs like .tech, .site,
-# .online, .store, .live, .club, .fun, .vip, .space, .link, .app, .dev, .io)
 SUSPICIOUS_TLDS = {
     "fake", "phish", "xyz", "tk", "ml", "ga", "cf", "gq",
     "top", "click", "loan", "work", "date", "racing", "download",
@@ -108,7 +98,11 @@ SUSPICIOUS_TLDS = {
     "mov", "sbs", "cfd", "cyou", "icu", "monster",
 }
 
-# Distinctive brand names for spoofing detection (avoid generic words like "bank")
+SHORTENER_DOMAINS = {
+    "bit.ly", "tinyurl.com", "t.co", "is.gd", "rebrand.ly",
+    "cutt.ly", "shorturl.at", "ow.ly", "rb.gy", "v.gd",
+}
+
 BRANDS = [
     "paypal", "ebay", "amazon", "apple", "microsoft", "google",
     "facebook", "instagram", "netflix", "chase", "wellsfargo",
@@ -118,8 +112,6 @@ BRANDS = [
     "paytm", "phonepe", "razorpay", "hdfcbank", "icicibank",
 ]
 
-# Brands safe for Damerau-Levenshtein edit-distance-1 typosquatting
-# (all length >= 6 and distinctive enough to avoid common English collisions)
 EDIT_DISTANCE_BRANDS = [
     "paypal", "google", "amazon", "microsoft", "facebook", "instagram",
     "netflix", "linkedin", "dropbox", "whatsapp", "telegram", "wellsfargo",
@@ -129,7 +121,6 @@ EDIT_DISTANCE_BRANDS = [
 
 NON_TYPO_WORDS = {"goggle", "goggles", "boggle", "stear"}
 
-# Explicit known typosquat variants
 TYPOSQUAT_MAP = {
     "paypal":    ["paypa1", "paypai", "paypa-l", "paypall", "payp4l", "papyal"],
     "google":    ["g00gle", "go0gle", "googie", "g0ogle", "gooogle", "g00g1e", "gogle"],
@@ -149,7 +140,6 @@ TYPOSQUAT_MAP = {
     "binance":   ["b1nance", "blnance", "binanc"],
 }
 
-# Keywords for hostname vs path/query scoring
 HOST_PHISHING_KEYWORDS = [
     "verify", "verification", "validate", "confirm",
     "secure", "security", "signin", "sign-in", "login", "log-in",
@@ -167,22 +157,31 @@ PATH_PHISHING_KEYWORDS = [
     "webscr", "reset-password", "update-account", "wallet",
 ]
 
-DOMAIN_COMPOUND_KEYWORDS = [
+DOMAIN_COMPOUND_KEYWORDS = {
     "login", "signin", "verify", "secure", "security", "account",
     "update", "billing", "support", "wallet", "reset", "auth",
     "recover", "recovery", "confirm", "unlock", "suspend", "alert",
     "password", "credential", "portal", "helpdesk", "id",
-]
+}
 
 _HEX_RE = re.compile(r"%[0-9a-fA-F]{2}")
 _TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9]+")
 _DOMAIN_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$")
 
 # Bounded thread-safe RDAP domain-age cache
-_RDAP_CACHE_TTL = 6 * 3600  # 6 hours
+_RDAP_CACHE_TTL = 6 * 3600
 _RDAP_CACHE_MAX = 1024
 _rdap_cache = OrderedDict()
 _rdap_lock = threading.Lock()
+
+# Optional OpenPhish public feed cache (in-memory, non-blocking refresh)
+_OPENPHISH_FEED_URL = "https://openphish.com/feed.txt"
+_FEED_TTL = 6 * 3600
+_FEED_MAX = 50000
+_feed_urls = set()
+_feed_last_updated = 0.0
+_feed_lock = threading.Lock()
+_feed_refreshing = False
 
 PHISHING_THRESHOLD = 55
 
@@ -192,7 +191,6 @@ PHISHING_THRESHOLD = 55
 # ─────────────────────────────────────────────
 
 def _parse_ip(hostname):
-    """Return ipaddress object if hostname is an IPv4/IPv6 literal, else None."""
     if not hostname:
         return None
     cleaned = hostname.strip("[]")
@@ -210,11 +208,23 @@ def _is_loopback(hostname):
     return bool(ip_obj and ip_obj.is_loopback)
 
 
+def _is_non_public_ip(ip_obj):
+    return bool(
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def _has_non_ascii_homograph(hostname):
+    """True when hostname contains non-ASCII chars (e.g. Cyrillic/Greek lookalikes)."""
+    return any(ord(ch) > 127 for ch in (hostname or ""))
+
+
 def _extract_domain_parts(hostname):
-    """
-    Return (subdomain, domain, suffix) respecting multi-part public suffixes
-    and shared hosting platforms (github.io, vercel.app, netlify.app, etc.).
-    """
     h = (hostname or "").lower().strip(".").strip("[]")
     if not h or _parse_ip(h) is not None:
         return "", h, ""
@@ -223,8 +233,6 @@ def _extract_domain_parts(hostname):
     if len(labels) <= 1:
         return "", h, ""
 
-    # Check shared hosting suffixes first so e.g. paypal-verify.vercel.app
-    # yields domain="paypal-verify", suffix="vercel.app".
     for hosting in SHARED_HOSTING_SUFFIXES:
         if h == hosting:
             parts = hosting.split(".")
@@ -241,7 +249,6 @@ def _extract_domain_parts(hostname):
         if ext.domain and ext.suffix:
             return ext.subdomain.lower(), ext.domain.lower(), ext.suffix.lower()
 
-    # Pure-stdlib fallback
     last2 = ".".join(labels[-2:])
     if len(labels) >= 3 and last2 in MULTI_PART_SUFFIXES:
         return ".".join(labels[:-3]), labels[-3], last2
@@ -262,8 +269,18 @@ def is_safe_domain(hostname):
     return any(h == d or h.endswith("." + d) for d in SAFE_DOMAINS)
 
 
+def is_shortener_url(url):
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower().strip(".")
+        if host.startswith("www."):
+            host = host[4:]
+        return host in SHORTENER_DOMAINS
+    except Exception:
+        return False
+
+
 def _normalize_confusables(s):
-    """Map common homoglyph/leetspeak characters to canonical ASCII letters."""
     return (
         s.lower()
         .replace("rn", "m")
@@ -280,13 +297,11 @@ def _normalize_confusables(s):
 
 
 def _is_damerau_dist_one(a, b):
-    """True iff Damerau-Levenshtein distance between strings a and b is == 1."""
     if a == b:
         return False
     la, lb = len(a), len(b)
     if abs(la - lb) > 1:
         return False
-
     if la == lb:
         diffs = [i for i in range(la) if a[i] != b[i]]
         if len(diffs) == 1:
@@ -295,8 +310,6 @@ def _is_damerau_dist_one(a, b):
             i, j = diffs
             return a[i] == b[j] and a[j] == b[i]
         return False
-
-    # Ensure a is shorter
     if la > lb:
         a, b = b, a
         la, lb = lb, la
@@ -315,27 +328,19 @@ def _is_damerau_dist_one(a, b):
 
 
 def is_typosquat(domain):
-    """Return impersonated brand name if domain looks like a typosquat, else None."""
     d = (domain or "").lower()
     if not d or d in BRANDS or d in NON_TYPO_WORDS:
         return None
-
-    # 1. Explicit map
     for brand, typos in TYPOSQUAT_MAP.items():
         if d in typos:
             return brand
-
-    # 2. Confusable / leetspeak normalization (compare with hyphens stripped only if short)
     norm_d = _normalize_confusables(d)
     for brand in BRANDS:
         if len(brand) >= 5 and norm_d == _normalize_confusables(brand) and d != brand:
             return brand
-
-    # 3. Single-char edit/transposition distance for distinctive brands (len >= 6)
     for brand in EDIT_DISTANCE_BRANDS:
         if _is_damerau_dist_one(d, brand):
             return brand
-
     return None
 
 
@@ -344,7 +349,6 @@ def _tokens(text):
 
 
 def _find_brand_in_subdomain(subdomain, domain):
-    """Match brand as a standalone token in subdomain when root domain is not that brand."""
     sub_tokens = set(_tokens(subdomain))
     dom_tokens = set(_tokens(domain))
     for brand in BRANDS:
@@ -363,22 +367,16 @@ def _find_fake_domain_embed(subdomain):
 
 
 def _find_brand_in_domain(domain):
-    """Catch paypal-verify.com, apple-id-locked.com, paypallogin.com, etc."""
     d = (domain or "").lower()
     if not d or d in BRANDS:
         return None
     dom_tokens = _tokens(d)
-
-    # Hyphenated / segmented domain containing a brand token + phishing/auth modifier
     if len(dom_tokens) >= 2:
-        compound_set = set(DOMAIN_COMPOUND_KEYWORDS)
         for brand in BRANDS:
             if brand in dom_tokens:
                 other = set(dom_tokens) - {brand}
-                if other & compound_set:
+                if other & DOMAIN_COMPOUND_KEYWORDS:
                     return brand
-
-    # Concatenated compound (e.g. "paypallogin", "googleverify")
     for brand in BRANDS:
         if len(brand) >= 5 and (d.startswith(brand) or d.endswith(brand)) and d != brand:
             remainder = d.replace(brand, "", 1).strip("-")
@@ -390,11 +388,170 @@ def _find_brand_in_domain(domain):
 
 
 # ─────────────────────────────────────────────
+# OPTIONAL THREAT FEED (non-blocking refresh)
+# ─────────────────────────────────────────────
+
+def _canonical_feed_key(url):
+    try:
+        p = urlparse(url.strip())
+        if p.scheme not in ("http", "https") or not p.hostname:
+            return None
+        path = (p.path or "/").rstrip("/") or "/"
+        return f"{p.hostname.lower()}{path}"
+    except Exception:
+        return None
+
+
+def _refresh_threat_feed_worker():
+    global _feed_urls, _feed_last_updated, _feed_refreshing
+    try:
+        req = urllib.request.Request(_OPENPHISH_FEED_URL, headers={"User-Agent": "PhishGuard/2.2"})
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            raw = resp.read(2_000_000).decode("utf-8", errors="ignore")
+        new_set = set()
+        for line in raw.splitlines():
+            key = _canonical_feed_key(line)
+            if key:
+                new_set.add(key)
+            if len(new_set) >= _FEED_MAX:
+                break
+        if new_set:
+            with _feed_lock:
+                _feed_urls = new_set
+                _feed_last_updated = time.monotonic()
+    except Exception:
+        with _feed_lock:
+            _feed_last_updated = time.monotonic() - (_FEED_TTL - 900)  # retry in 15 min
+    finally:
+        with _feed_lock:
+            _feed_refreshing = False
+
+
+def maybe_refresh_threat_feed():
+    """Kick off a background refresh if stale. Never blocks request handling."""
+    global _feed_refreshing
+    now = time.monotonic()
+    with _feed_lock:
+        if _feed_refreshing or (now - _feed_last_updated < _FEED_TTL and _feed_last_updated > 0):
+            return
+        _feed_refreshing = True
+    t = threading.Thread(target=_refresh_threat_feed_worker, daemon=True)
+    t.start()
+
+
+def is_in_threat_feed(url):
+    key = _canonical_feed_key(url)
+    if not key:
+        return False
+    with _feed_lock:
+        return key in _feed_urls
+
+
+def get_threat_feed_count():
+    with _feed_lock:
+        return len(_feed_urls)
+
+
+# ─────────────────────────────────────────────
+# SSRF-SAFE URL SHORTENER EXPANDER
+# ─────────────────────────────────────────────
+
+def _resolve_public_host(hostname):
+    """Raise ValueError if hostname resolves to any private/loopback/reserved IP."""
+    ip_literal = _parse_ip(hostname)
+    if ip_literal is not None:
+        if _is_non_public_ip(ip_literal):
+            raise ValueError("Blocked non-public destination IP")
+        return
+    infos = socket.getaddrinfo(hostname, None)
+    if not infos:
+        raise ValueError("Unable to resolve host")
+    for info in infos:
+        addr = info[4][0]
+        ip_obj = _parse_ip(addr)
+        if ip_obj is None or _is_non_public_ip(ip_obj):
+            raise ValueError("Blocked non-public destination IP")
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def expand_short_url(raw_url, max_hops=5):
+    """Safely expand known URL shorteners without following redirects to private IPs."""
+    normalized, err = normalize_url(raw_url)
+    if err:
+        return {"error": err}
+    if not is_shortener_url(normalized):
+        return {"original_url": raw_url, "final_url": normalized, "hops": 0, "expanded": False}
+
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    current = normalized
+    hops = 0
+
+    try:
+        while hops < max_hops:
+            parsed = urlparse(current)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname:
+                return {"error": "Invalid redirect destination"}
+            _resolve_public_host(parsed.hostname)
+
+            req = urllib.request.Request(
+                current,
+                method="HEAD",
+                headers={"User-Agent": "PhishGuard/2.2"},
+            )
+            try:
+                resp = opener.open(req, timeout=4)
+                status = resp.getcode()
+                location = resp.headers.get("Location")
+                resp.close()
+            except urllib.error.HTTPError as e:
+                status = e.code
+                location = e.headers.get("Location") if e.headers else None
+                if status in (403, 405) and not location:
+                    req_get = urllib.request.Request(
+                        current,
+                        method="GET",
+                        headers={"User-Agent": "PhishGuard/2.2"},
+                    )
+                    try:
+                        resp = opener.open(req_get, timeout=4)
+                        status = resp.getcode()
+                        location = resp.headers.get("Location")
+                        resp.close()
+                    except urllib.error.HTTPError as e2:
+                        status = e2.code
+                        location = e2.headers.get("Location") if e2.headers else None
+
+            if status in (301, 302, 303, 307, 308) and location:
+                next_url = urllib.parse.urljoin(current, location)
+                next_norm, next_err = normalize_url(next_url)
+                if next_err:
+                    break
+                current = next_norm
+                hops += 1
+            else:
+                break
+    except ValueError as ve:
+        return {"error": str(ve)}
+    except Exception:
+        return {"error": "Could not expand shortened URL"}
+
+    return {
+        "original_url": raw_url,
+        "final_url": current,
+        "hops": hops,
+        "expanded": current != normalized,
+    }
+
+
+# ─────────────────────────────────────────────
 # DOMAIN AGE CHECK (RDAP with bounded TTL cache)
 # ─────────────────────────────────────────────
 
 def get_domain_age_days(domain):
-    """Return domain age in days via RDAP (cached 6h), or None if unavailable."""
     d = (domain or "").lower().strip(".")
     if not d or _parse_ip(d) is not None or "." not in d or not _DOMAIN_LABEL_RE.match(d):
         return None
@@ -414,7 +571,7 @@ def get_domain_age_days(domain):
     age_days = None
     try:
         rdap_url = f"https://rdap.org/domain/{d}"
-        req = urllib.request.Request(rdap_url, headers={"User-Agent": "PhishGuard/2.1"})
+        req = urllib.request.Request(rdap_url, headers={"User-Agent": "PhishGuard/2.2"})
         with urllib.request.urlopen(req, timeout=3) as resp:
             data = json.loads(resp.read())
         for event in data.get("events", []):
@@ -448,6 +605,7 @@ def _build_features(url, scheme, signals, probability, is_phishing):
         "Brand Spoofing":      signals.get("Brand Spoofing", "None"),
         "Fake Domain Embed":   signals.get("Fake Domain Embed", "None"),
         "Typosquatting":       signals.get("Typosquatting", "None"),
+        "Threat Feed Match":   signals.get("Threat Feed", "No"),
         "Hyphens in Domain":   signals.get("Hyphens", "0"),
         "Subdomain Depth":     signals.get("Subdomain Depth", "0"),
         "Encoded Chars (%xx)": signals.get("Encoded Chars", "0"),
@@ -458,12 +616,7 @@ def _build_features(url, scheme, signals, probability, is_phishing):
     }
 
 
-# ─────────────────────────────────────────────
-# CORE DETECTION ENGINE
-# ─────────────────────────────────────────────
-
 def normalize_url(raw_url):
-    """Strip whitespace and prepend http:// when scheme is missing. Reject non-http schemes."""
     u = (raw_url or "").strip()
     if not u:
         return None, "Empty URL"
@@ -474,7 +627,6 @@ def normalize_url(raw_url):
         if scheme not in ("http", "https"):
             return None, f"Unsupported URL scheme ({scheme})"
         return u, None
-    # Reject javascript:, data:, file:, chrome:, about:, etc.
     colon_idx = u.find(":")
     slash_idx = u.find("/")
     if colon_idx != -1 and (slash_idx == -1 or colon_idx < slash_idx):
@@ -484,20 +636,36 @@ def normalize_url(raw_url):
     return "http://" + u, None
 
 
-def detect_phishing(url, include_domain_age=True):
+def detect_phishing_detailed(url, include_domain_age=True, check_feed=False):
     """
-    Multi-signal phishing detection.
-    Returns: (is_phishing: bool, probability: int, reasons: list, features: dict)
+    Rich multi-signal detection returning dict with exact score attribution breakdown.
     """
     normalized, err = normalize_url(url)
     if err:
         raw = url or ""
-        return True, 90, [err if "long" in err.lower() else "Invalid or unsupported URL"], _build_features(raw, "", {}, 90, True)
+        reason = err if "long" in err.lower() else "Invalid or unsupported URL"
+        breakdown = [{"signal": "Invalid URL", "detail": reason, "points": 90, "severity": "high"}]
+        return {
+            "is_phishing": True,
+            "probability": 90,
+            "raw_score": 90,
+            "reasons": [reason],
+            "features": _build_features(raw, "", {}, 90, True),
+            "breakdown": breakdown,
+        }
 
     try:
         parsed = urlparse(normalized)
     except Exception:
-        return True, 90, ["Malformed URL"], _build_features(url, "", {}, 90, True)
+        breakdown = [{"signal": "Malformed URL", "detail": "Unable to parse URL", "points": 90, "severity": "high"}]
+        return {
+            "is_phishing": True,
+            "probability": 90,
+            "raw_score": 90,
+            "reasons": ["Malformed URL"],
+            "features": _build_features(url, "", {}, 90, True),
+            "breakdown": breakdown,
+        }
 
     scheme = (parsed.scheme or "http").lower()
     hostname = (parsed.hostname or "").lower()
@@ -505,17 +673,35 @@ def detect_phishing(url, include_domain_age=True):
     path_and_query = f"{parsed.path or ''} {parsed.query or ''}".lower()
 
     if not hostname:
-        return True, 90, ["Missing hostname in URL"], _build_features(url, scheme, {}, 90, True)
+        breakdown = [{"signal": "Missing Hostname", "detail": "No hostname in URL", "points": 90, "severity": "high"}]
+        return {
+            "is_phishing": True,
+            "probability": 90,
+            "raw_score": 90,
+            "reasons": ["Missing hostname in URL"],
+            "features": _build_features(url, scheme, {}, 90, True),
+            "breakdown": breakdown,
+        }
 
-    # ── INSTANT SAFE: loopback dev hosts ─────────────────────
     if _is_loopback(hostname):
-        feats = _build_features(url, scheme, {}, 0, False)
-        return False, 0, ["Local development host — no threats detected"], feats
+        return {
+            "is_phishing": False,
+            "probability": 0,
+            "raw_score": 0,
+            "reasons": ["Local development host — no threats detected"],
+            "features": _build_features(url, scheme, {}, 0, False),
+            "breakdown": [],
+        }
 
-    # ── INSTANT SAFE: known trusted domain ───────────────────
     if is_safe_domain(hostname):
-        feats = _build_features(url, scheme, {}, 0, False)
-        return False, 0, ["Trusted domain — no threats detected"], feats
+        return {
+            "is_phishing": False,
+            "probability": 0,
+            "raw_score": 0,
+            "reasons": ["Trusted domain — no threats detected"],
+            "features": _build_features(url, scheme, {}, 0, False),
+            "breakdown": [],
+        }
 
     subdomain, domain, suffix = _extract_domain_parts(hostname)
     host_no_port = hostname.strip("[]")
@@ -524,159 +710,171 @@ def detect_phishing(url, include_domain_age=True):
     score = 0
     reasons = []
     signals = {}
+    breakdown = []
     keyword_hits = []
 
-    # ── SIGNAL 1: IP address as host ─────────────────────────
+    def add(points, signal_name, reason_text, severity="medium"):
+        nonlocal score
+        score += points
+        if reason_text:
+            reasons.append(reason_text)
+        breakdown.append({
+            "signal": signal_name,
+            "detail": reason_text or signal_name,
+            "points": points,
+            "severity": severity,
+        })
+
+    # 0. Threat feed match (optional OpenPhish public feed)
+    if check_feed and is_in_threat_feed(normalized):
+        signals["Threat Feed"] = "Yes (OpenPhish)"
+        add(95, "Threat Feed Match", "Listed in verified phishing threat feed (OpenPhish)", "high")
+
+    # 1. IP address as host
     if ip_obj is not None:
         if ip_obj.is_private or ip_obj.is_link_local:
-            score += 35
-            reasons.append("Uses a private IP address instead of a domain name")
             signals["IP Address as Host"] = "Yes (Private IP)"
+            add(35, "IP Address as Host", "Uses a private IP address instead of a domain name", "medium")
         else:
-            score += 55
-            reasons.append("Uses a public IP address instead of a domain name")
             signals["IP Address as Host"] = "Yes"
+            add(55, "IP Address as Host", "Uses a public IP address instead of a domain name", "high")
 
-    # ── SIGNAL 2: Suspicious TLD ─────────────────────────────
+    # 2. Suspicious TLD
     if ip_obj is None and suffix in SUSPICIOUS_TLDS:
-        score += 35
-        reasons.append(f"Suspicious domain extension (.{suffix})")
         signals["Suspicious TLD"] = f".{suffix}"
+        add(35, "Suspicious TLD", f"Suspicious domain extension (.{suffix})", "medium")
 
-    # ── SIGNAL 3: Brand spoofing in subdomain or compound domain ─
+    # 3. Brand spoofing
     brand_sub = _find_brand_in_subdomain(subdomain, domain) if ip_obj is None else None
     brand_dom = _find_brand_in_domain(domain) if ip_obj is None else None
     if brand_sub:
-        score += 45
-        reasons.append(f"Brand '{brand_sub}' used in subdomain to spoof real site")
         signals["Brand Spoofing"] = brand_sub
+        add(45, "Brand Spoofing", f"Brand '{brand_sub}' used in subdomain to spoof real site", "high")
     elif brand_dom:
-        score += 55
-        reasons.append(f"Brand '{brand_dom}' impersonated inside domain '{domain}'")
         signals["Brand Spoofing"] = brand_dom
+        add(55, "Brand Spoofing", f"Brand '{brand_dom}' impersonated inside domain '{domain}'", "high")
 
-    # ── SIGNAL 4: brand.com embedded in subdomain ────────────
+    # 4. Fake domain embed
     fake_embed = _find_fake_domain_embed(subdomain) if ip_obj is None else None
     if fake_embed:
-        score += 50
-        reasons.append(f"Fake domain '{fake_embed}' detected")
         signals["Fake Domain Embed"] = fake_embed
+        add(50, "Fake Domain Embed", f"Fake domain '{fake_embed}' detected", "high")
 
-    # ── SIGNAL 5: Typosquatting ──────────────────────────────
+    # 5. Typosquatting
     typo_brand = is_typosquat(domain) if ip_obj is None else None
     if typo_brand:
-        score += 55
-        reasons.append(f"Domain '{domain}' looks like a typo of '{typo_brand}' (typosquatting)")
         signals["Typosquatting"] = f"Looks like '{typo_brand}'"
+        add(55, "Typosquatting", f"Domain '{domain}' looks like a typo of '{typo_brand}' (typosquatting)", "high")
 
-    # ── SIGNAL 6: Punycode / IDN homograph ───────────────────
+    # 6. Punycode / Unicode homograph attack
     if any(lbl.startswith("xn--") for lbl in host_no_port.split(".")):
-        score += 35
-        reasons.append("Contains punycode (xn--) domain label — possible lookalike attack")
-        signals["Punycode"] = "Yes"
+        signals["Punycode"] = "Yes (Punycode)"
+        add(35, "Punycode / IDN", "Contains punycode (xn--) domain label — possible lookalike attack", "medium")
+    elif _has_non_ascii_homograph(host_no_port):
+        signals["Punycode"] = "Yes (Unicode IDN)"
+        add(35, "Punycode / IDN", "Contains non-ASCII Unicode characters in domain — possible homograph attack", "medium")
 
-    # ── SIGNAL 7: Phishing keywords (host weighted > path) ───
-    host_tokens = set(_tokens(f"{subdomain}.{domain}"))
+    # 7. Phishing keywords (host weighted > path)
     host_lower = f"{subdomain}.{domain}".lower()
+    host_tokens = set(_tokens(host_lower))
     path_tokens = set(_tokens(path_and_query))
-    host_kw_hits = []
-    for kw in HOST_PHISHING_KEYWORDS:
-        if kw in host_tokens or (len(kw) >= 6 and kw in host_lower):
-            host_kw_hits.append(kw)
-    path_kw_hits = []
-    for kw in PATH_PHISHING_KEYWORDS:
-        if kw in path_tokens or (kw in path_and_query and "-" in kw):
-            if kw not in host_kw_hits:
-                path_kw_hits.append(kw)
+    host_kw_hits = [kw for kw in HOST_PHISHING_KEYWORDS if kw in host_tokens or (len(kw) >= 6 and kw in host_lower)]
+    path_kw_hits = [
+        kw for kw in PATH_PHISHING_KEYWORDS
+        if (kw in path_tokens or (kw in path_and_query and "-" in kw)) and kw not in host_kw_hits
+    ]
 
     if host_kw_hits:
-        score += min(20 + (len(host_kw_hits) - 1) * 10, 40)
+        pts = min(20 + (len(host_kw_hits) - 1) * 10, 40)
         keyword_hits.extend(host_kw_hits)
-        reasons.append(f"Phishing keywords in domain: {', '.join(host_kw_hits[:4])}")
+        add(pts, "Domain Keywords", f"Phishing keywords in domain: {', '.join(host_kw_hits[:4])}", "medium")
     if path_kw_hits:
-        score += min(15 + (len(path_kw_hits) - 1) * 5, 25)
+        pts = min(15 + (len(path_kw_hits) - 1) * 5, 25)
         keyword_hits.extend(path_kw_hits)
-        reasons.append(f"Suspicious keywords in path: {', '.join(path_kw_hits[:4])}")
+        add(pts, "Path Keywords", f"Suspicious keywords in path: {', '.join(path_kw_hits[:4])}", "low")
     if keyword_hits:
         signals["Keywords"] = ", ".join(dict.fromkeys(keyword_hits))[:80]
 
-    # ── SIGNAL 8: @ symbol in authority (netloc ONLY) ────────
-    # Ignores legitimate @ handles in paths (e.g. youtube.com/@mkbhd, medium.com/@user)
+    # 8. @ symbol in authority ONLY
     if "@" in netloc:
-        score += 55
-        reasons.append("URL authority contains '@' symbol (browser obfuscation trick)")
         signals["@ Symbol"] = "Yes"
+        add(55, "Has @ Symbol", "URL authority contains '@' symbol (browser obfuscation trick)", "high")
 
-    # ── SIGNAL 9: Excessive hyphens ──────────────────────────
+    # 9. Hyphens
     hyphen_count = domain.count("-") + subdomain.count("-") if ip_obj is None else 0
     signals["Hyphens"] = str(hyphen_count)
     if hyphen_count >= 4:
-        score += 25
-        reasons.append(f"Domain has {hyphen_count} hyphens (common in phishing)")
+        add(25, "Hyphens in Domain", f"Domain has {hyphen_count} hyphens (common in phishing)", "medium")
     elif hyphen_count >= 3:
-        score += 18
-        reasons.append(f"Domain has {hyphen_count} hyphens (common in phishing)")
+        add(18, "Hyphens in Domain", f"Domain has {hyphen_count} hyphens (common in phishing)", "low")
     elif hyphen_count >= 2:
-        score += 10
+        add(10, "Hyphens in Domain", f"Domain has {hyphen_count} hyphens", "low")
 
-    # ── SIGNAL 10: Too many subdomains ───────────────────────
+    # 10. Subdomain depth
     sub_parts = [s for s in subdomain.split(".") if s] if ip_obj is None else []
     signals["Subdomain Depth"] = str(len(sub_parts))
     if len(sub_parts) >= 4:
-        score += 20
-        reasons.append(f"Excessive subdomains ({len(sub_parts)}) used to hide real domain")
+        add(20, "Subdomain Depth", f"Excessive subdomains ({len(sub_parts)}) used to hide real domain", "medium")
     elif len(sub_parts) >= 3:
-        score += 10
+        add(10, "Subdomain Depth", f"{len(sub_parts)} subdomain levels detected", "low")
 
-    # ── SIGNAL 11: Very long URL ─────────────────────────────
+    # 11. Long URL
     if len(url) > 300:
-        score += 15
-        reasons.append(f"Unusually long URL ({len(url)} chars)")
+        add(15, "URL Length", f"Unusually long URL ({len(url)} chars)", "low")
     elif len(url) > 200:
-        score += 8
+        add(8, "URL Length", f"Long URL ({len(url)} chars)", "low")
 
-    # ── SIGNAL 12: Encoded characters ────────────────────────
+    # 12. Encoded chars
     hex_count = len(_HEX_RE.findall(url))
     signals["Encoded Chars"] = str(hex_count)
     if hex_count > 15:
-        score += 15
-        reasons.append(f"Many encoded characters ({hex_count}) hiding real content")
+        add(15, "Encoded Chars (%xx)", f"Many encoded characters ({hex_count}) hiding real content", "low")
     elif hex_count > 8:
-        score += 8
+        add(8, "Encoded Chars (%xx)", f"{hex_count} percent-encoded characters", "low")
 
-    # ── SIGNAL 13: No HTTPS ──────────────────────────────────
+    # 13. No HTTPS
     if scheme != "https":
-        score += 8
-        reasons.append("Not using HTTPS (insecure connection)")
+        add(8, "Uses HTTPS", "Not using HTTPS (insecure connection)", "low")
 
-    # ── SIGNAL 14: Numeric domain ────────────────────────────
+    # 14. Numeric domain
     if ip_obj is None and domain and domain.isdigit():
-        score += 25
-        reasons.append("Domain is purely numeric")
+        add(25, "Numeric Domain", "Domain is purely numeric", "medium")
 
-    # ── SIGNAL 15: Domain age (RDAP) ─────────────────────────
+    # 15. Domain age (RDAP)
     root = f"{domain}.{suffix}" if domain and suffix else None
     if include_domain_age and ip_obj is None and root:
         age_days = get_domain_age_days(root)
         if age_days is not None:
             if age_days < 30:
-                score += 40
-                reasons.append(f"Very new domain — only {age_days} days old (high phishing risk)")
                 signals["Domain Age"] = f"{age_days} days (NEW ⚠️)"
+                add(40, "Domain Age", f"Very new domain — only {age_days} days old (high phishing risk)", "high")
             elif age_days < 90:
-                score += 20
-                reasons.append(f"Recently registered domain — {age_days} days old")
                 signals["Domain Age"] = f"{age_days} days (recent)"
+                add(20, "Domain Age", f"Recently registered domain — {age_days} days old", "medium")
             else:
                 signals["Domain Age"] = f"{age_days} days"
         else:
             signals["Domain Age"] = "Unknown"
 
-    # ── DECISION ─────────────────────────────────────────────
     probability = min(score, 100)
     is_phishing = score >= PHISHING_THRESHOLD
-
     if not reasons:
         reasons.append("No suspicious patterns detected")
 
-    return is_phishing, probability, reasons, _build_features(url, scheme, signals, probability, is_phishing)
+    # Sort breakdown highest impact first
+    breakdown.sort(key=lambda b: b["points"], reverse=True)
+
+    return {
+        "is_phishing": is_phishing,
+        "probability": probability,
+        "raw_score": score,
+        "reasons": reasons,
+        "features": _build_features(url, scheme, signals, probability, is_phishing),
+        "breakdown": breakdown,
+    }
+
+
+def detect_phishing(url, include_domain_age=True, check_feed=False):
+    """Backward-compatible tuple wrapper around detect_phishing_detailed."""
+    res = detect_phishing_detailed(url, include_domain_age=include_domain_age, check_feed=check_feed)
+    return res["is_phishing"], res["probability"], res["reasons"], res["features"]

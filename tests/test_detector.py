@@ -8,10 +8,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+from backend import detector as det_mod
 from backend.detector import (
+    _resolve_public_host,
     detect_phishing,
+    detect_phishing_detailed,
     get_root_domain,
     is_safe_domain,
+    is_shortener_url,
     is_typosquat,
     normalize_url,
 )
@@ -181,11 +185,45 @@ class TestPhishGuardDetector(unittest.TestCase):
         for key in (
             "URL Length", "Uses HTTPS", "IP Address as Host", "Has @ Symbol",
             "Punycode / IDN", "Suspicious TLD", "Brand Spoofing",
-            "Fake Domain Embed", "Typosquatting", "Hyphens in Domain",
-            "Subdomain Depth", "Encoded Chars (%xx)", "Phishing Keywords",
-            "Domain Age", "Risk Score", "Verdict",
+            "Fake Domain Embed", "Typosquatting", "Threat Feed Match",
+            "Hyphens in Domain", "Subdomain Depth", "Encoded Chars (%xx)",
+            "Phishing Keywords", "Domain Age", "Risk Score", "Verdict",
         ):
             self.assertIn(key, feats)
+
+    def test_breakdown_attribution_sums_to_raw_score(self):
+        res = detect_phishing_detailed("http://paypal-verify.tk/login", include_domain_age=False)
+        self.assertTrue(res["is_phishing"])
+        self.assertEqual(res["probability"], min(res["raw_score"], 100))
+        self.assertEqual(sum(b["points"] for b in res["breakdown"]), res["raw_score"])
+        pts = [b["points"] for b in res["breakdown"]]
+        self.assertEqual(pts, sorted(pts, reverse=True))
+
+    def test_unicode_homograph_and_shortener(self):
+        # Cyrillic 'а' (U+0430) mimicking Latin 'a'
+        res = detect_phishing_detailed("https://p\u0430ypal.com/login", include_domain_age=False)
+        self.assertTrue(res["features"]["Punycode / IDN"].startswith("Yes"))
+        self.assertTrue(is_shortener_url("https://bit.ly/abc123"))
+        self.assertFalse(is_shortener_url("https://github.com/sujan7989"))
+
+    def test_ssrf_guard_blocks_non_public_ips(self):
+        for bad in ("127.0.0.1", "169.254.169.254", "192.168.1.1", "10.0.0.5", "::1"):
+            with self.assertRaises(ValueError):
+                _resolve_public_host(bad)
+
+    def test_threat_feed_match(self):
+        old = det_mod._feed_urls
+        try:
+            det_mod._feed_urls = {"clean-zero-day.example/steal"}
+            res = detect_phishing_detailed(
+                "https://clean-zero-day.example/steal",
+                include_domain_age=False,
+                check_feed=True,
+            )
+            self.assertTrue(res["is_phishing"])
+            self.assertEqual(res["features"]["Threat Feed Match"], "Yes (OpenPhish)")
+        finally:
+            det_mod._feed_urls = old
 
 
 try:

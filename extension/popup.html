@@ -4,167 +4,198 @@
   <meta charset="UTF-8" />
   <title>PhishGuard</title>
   <style>
+    :root {
+      --bg: #f4f6fc;
+      --card: #ffffff;
+      --text: #1d2433;
+      --muted: #667085;
+      --border: #e2e6f0;
+      --accent: #1565c0;
+      --accent-dark: #1a237e;
+    }
+    body.dark {
+      --bg: #14161a;
+      --card: #1e2128;
+      --text: #e6e9ef;
+      --muted: #98a2b3;
+      --border: #2f333d;
+    }
     * { box-sizing: border-box; margin: 0; padding: 0; }
-
     body {
-      font-family: "Segoe UI", Arial, sans-serif;
-      width: 320px;
-      background: #f5f7ff;
-      color: #222;
+      font-family: "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+      width: 344px;
+      background: var(--bg);
+      color: var(--text);
     }
 
     .header {
       background: linear-gradient(135deg, #1a237e, #1565c0);
       color: #fff;
-      padding: 13px 15px;
+      padding: 12px 14px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: 8px;
     }
-    .header-left { display: flex; align-items: center; gap: 10px; }
-    .header img { width: 32px; height: 32px; border-radius: 7px; }
-    .header h1 { font-size: 16px; font-weight: 700; letter-spacing: 0.2px; }
-    .header .ver { font-size: 10px; opacity: 0.7; font-weight: 400; margin-left: 3px; }
-    .header p { font-size: 11px; opacity: 0.9; margin-top: 1px; }
+    .header-left { display: flex; align-items: center; gap: 9px; }
+    .header img { width: 30px; height: 30px; }
+    .header h1 { font-size: 15px; font-weight: 700; line-height: 1.15; }
+    .ver { font-size: 10px; opacity: 0.72; font-weight: 500; margin-left: 4px; }
+    .status-line { font-size: 11px; opacity: 0.92; margin-top: 2px; }
+    .header-right { display: flex; align-items: center; gap: 7px; }
+    .icon-btn {
+      background: rgba(255,255,255,0.16);
+      border: none;
+      color: #fff;
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      cursor: pointer;
+      font-size: 13px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .icon-btn:hover { background: rgba(255,255,255,0.28); }
 
-    /* Protection toggle */
-    .switch {
-      position: relative;
-      display: inline-block;
-      width: 40px;
-      height: 22px;
-      flex-shrink: 0;
-    }
+    .switch { position: relative; display: inline-block; width: 38px; height: 21px; flex-shrink: 0; }
     .switch input { opacity: 0; width: 0; height: 0; }
     .slider {
       position: absolute; cursor: pointer; inset: 0;
-      background: rgba(255,255,255,0.3);
-      border-radius: 22px;
-      transition: background 0.2s;
+      background: rgba(255,255,255,0.32); border-radius: 21px; transition: background 0.2s;
     }
     .slider::before {
-      content: "";
-      position: absolute; width: 16px; height: 16px;
-      left: 3px; bottom: 3px;
-      background: #fff; border-radius: 50%;
-      transition: transform 0.2s;
+      content: ""; position: absolute; width: 15px; height: 15px;
+      left: 3px; bottom: 3px; background: #fff; border-radius: 50%; transition: transform 0.2s;
     }
     .switch input:checked + .slider { background: #43a047; }
-    .switch input:checked + .slider::before { transform: translateX(18px); }
+    .switch input:checked + .slider::before { transform: translateX(17px); }
 
-    /* Stats row */
     .stats-row {
       display: flex;
-      background: #fff;
-      border-bottom: 1px solid #e0e4f0;
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
     }
     .stat {
-      flex: 1;
-      text-align: center;
-      padding: 10px 4px;
-      border-right: 1px solid #e0e4f0;
+      flex: 1; text-align: center; padding: 8px 4px;
+      border-right: 1px solid var(--border);
     }
     .stat:last-child { border-right: none; }
-    .stat .num { font-size: 19px; font-weight: 700; color: #1a237e; }
-    .stat .lbl { font-size: 10px; color: #777; margin-top: 2px; text-transform: uppercase; letter-spacing: 0.3px; }
+    .stat .num { font-size: 17px; font-weight: 800; color: #1a237e; }
+    body.dark .stat .num { color: #90caf9; }
     .stat.danger .num { color: #c62828; }
+    body.dark .stat.danger .num { color: #ef5350; }
     .stat.safe-s .num { color: #2e7d32; }
+    body.dark .stat.safe-s .num { color: #66bb6a; }
+    .stat .lbl { font-size: 9px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; margin-top: 1px; }
 
-    .section { padding: 12px 14px; }
+    .section { padding: 12px 13px 10px; }
 
-    .result-box {
-      padding: 11px 13px;
-      border-radius: 9px;
-      font-size: 13px;
-      line-height: 1.5;
-      border: 1px solid #d7dceb;
-      background: #fff;
+    .site-card {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 11px 12px;
     }
-    .result-box.safe       { background: #e8f5e9; border-color: #a5d6a7; color: #1b5e20; }
-    .result-box.phishing   { background: #ffebee; border-color: #ef9a9a; color: #b71c1c; }
-    .result-box.suspicious { background: #fff8e1; border-color: #ffe082; color: #e65100; }
-    .result-box.paused     { background: #eceff1; border-color: #b0bec5; color: #455a64; }
-    .result-meta { font-size: 11px; margin-top: 4px; opacity: 0.85; word-break: break-word; }
+    .site-card.safe       { border-color: #81c784; }
+    .site-card.suspicious { border-color: #ffb74d; }
+    .site-card.phishing   { border-color: #e57373; }
+    .site-card.paused     { border-color: #90a4ae; }
+
+    .gauge-wrap { position: relative; width: 62px; height: 62px; flex-shrink: 0; }
+    .gauge-wrap svg { transform: rotate(-90deg); width: 62px; height: 62px; }
+    .gauge-bg { fill: none; stroke: var(--border); stroke-width: 6; }
+    .gauge-fg { fill: none; stroke: #2e7d32; stroke-width: 6; stroke-linecap: round; transition: stroke-dashoffset 0.55s ease, stroke 0.3s; }
+    .gauge-num {
+      position: absolute; inset: 0;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 14px; font-weight: 800; color: var(--text);
+    }
+
+    .site-info { flex: 1; min-width: 0; }
+    .site-verdict { font-size: 13px; font-weight: 700; line-height: 1.25; }
+    .site-host {
+      font-size: 11px; color: var(--muted); margin-top: 2px;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .site-reason { font-size: 11px; color: var(--muted); margin-top: 4px; line-height: 1.35; }
+    .quick-trust {
+      margin-top: 6px; padding: 3px 8px; font-size: 10px; font-weight: 600;
+      border-radius: 6px; border: 1px solid var(--border);
+      background: transparent; color: var(--text); cursor: pointer; display: none;
+    }
+    .quick-trust:hover { border-color: var(--accent); color: var(--accent); }
 
     .signals-box {
       display: none;
       margin-top: 8px;
-      padding: 9px 11px;
-      background: #fff8e1;
-      border: 1px solid #ffe082;
-      border-radius: 8px;
-      font-size: 12px;
-      color: #5d4037;
-      line-height: 1.65;
-    }
-    .signals-box div { word-break: break-word; }
-
-    .divider { height: 1px; background: #e0e4f0; margin: 0 14px 11px; }
-
-    .scan-row {
-      display: flex;
-      gap: 6px;
-      padding: 0 14px 10px;
-    }
-    .scan-row input {
-      flex: 1;
       padding: 8px 10px;
-      border: 1px solid #c5cae9;
-      border-radius: 7px;
-      font-size: 12px;
-      outline: none;
-      background: #fff;
+      background: rgba(255, 193, 7, 0.14);
+      border: 1px solid rgba(255, 160, 0, 0.45);
+      border-radius: 8px;
+      font-size: 11px;
+      line-height: 1.55;
+      color: #5d4037;
     }
-    .scan-row input:focus { border-color: #1565c0; }
+    body.dark .signals-box { color: #ffe082; }
+
+    .divider { height: 1px; background: var(--border); margin: 0 13px 10px; }
+
+    .scan-row { display: flex; gap: 6px; padding: 0 13px 8px; }
+    .scan-row input {
+      flex: 1; padding: 8px 10px;
+      border: 1px solid var(--border); border-radius: 8px;
+      font-size: 12px; outline: none;
+      background: var(--card); color: var(--text);
+    }
+    .scan-row input:focus { border-color: var(--accent); }
     .scan-row button {
-      padding: 8px 12px;
-      background: #1565c0;
-      color: #fff;
-      border: none;
-      border-radius: 7px;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
+      padding: 8px 13px; background: var(--accent); color: #fff;
+      border: none; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
     }
     .scan-row button:hover { background: #0d47a1; }
     .scan-row button:disabled { opacity: 0.6; cursor: default; }
 
     .scan-result {
-      margin: 0 14px 10px;
-      padding: 9px 11px;
-      border-radius: 7px;
-      font-size: 12px;
-      line-height: 1.45;
-      display: none;
-      border: 1px solid #ddd;
-      word-break: break-word;
+      margin: 0 13px 10px; padding: 8px 10px; border-radius: 8px;
+      font-size: 11.5px; line-height: 1.4; display: none; border: 1px solid var(--border); word-break: break-word;
     }
-    .scan-result.safe     { background: #e8f5e9; border-color: #a5d6a7; color: #1b5e20; display: block; }
-    .scan-result.phishing { background: #ffebee; border-color: #ef9a9a; color: #b71c1c; display: block; }
-    .scan-result.checking { background: #e3f2fd; border-color: #90caf9; color: #0d47a1; display: block; }
+    .scan-result.safe     { background: rgba(46,125,50,0.12); border-color: #66bb6a; color: #1b5e20; display: block; }
+    body.dark .scan-result.safe { color: #a5d6a7; }
+    .scan-result.phishing { background: rgba(198,40,40,0.12); border-color: #ef5350; color: #b71c1c; display: block; }
+    body.dark .scan-result.phishing { color: #ef9a9a; }
 
-    .btn-row {
-      display: flex;
-      flex-direction: column;
-      gap: 7px;
-      padding: 0 14px 14px;
+    .pill-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+    .pill {
+      font-size: 10px; font-weight: 600; padding: 2px 6px;
+      border-radius: 10px; background: rgba(198,40,40,0.14); color: #c62828;
     }
+    body.dark .pill { color: #ffab91; }
+
+    .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; padding: 0 13px 10px; }
     .btn {
-      width: 100%;
-      padding: 9px;
-      border: none;
-      border-radius: 8px;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-      transition: opacity 0.15s;
+      padding: 8px 10px; border: none; border-radius: 8px;
+      font-size: 12px; font-weight: 600; cursor: pointer;
     }
     .btn:hover:not(:disabled) { opacity: 0.9; }
-    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-analysis  { background: #1565c0; color: #fff; grid-column: 1 / -1; display: none; }
     .btn-dashboard { background: #1a237e; color: #fff; }
     .btn-report    { background: #c62828; color: #fff; }
-    .btn-analysis  { background: #1565c0; color: #fff; display: none; }
+
+    .footer-links {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 0 14px 11px; font-size: 11px; color: var(--muted);
+    }
+    .link-btn {
+      background: none; border: none; color: var(--accent); cursor: pointer;
+      font-size: 11px; font-weight: 600; padding: 0;
+    }
+    body.dark .link-btn { color: #90caf9; }
+    .link-btn:hover { text-decoration: underline; }
   </style>
 </head>
 <body>
@@ -172,50 +203,62 @@
     <div class="header-left">
       <img src="icons/icon48.png" alt="PhishGuard" />
       <div>
-        <h1>PhishGuard<span class="ver">v2.0</span></h1>
-        <p><span id="onlineStatus">Checking...</span></p>
+        <h1>PhishGuard<span class="ver">v2.5</span></h1>
+        <div class="status-line" id="onlineStatus">Checking...</div>
       </div>
     </div>
-    <label class="switch" title="Toggle real-time protection">
-      <input type="checkbox" id="protectionToggle" checked />
-      <span class="slider"></span>
-    </label>
+    <div class="header-right">
+      <button id="themeBtn" class="icon-btn" title="Toggle Dark Mode">☾</button>
+      <button id="settingsBtn" class="icon-btn" title="Open Settings">⚙</button>
+      <label class="switch" title="Toggle real-time protection">
+        <input type="checkbox" id="protectionToggle" checked />
+        <span class="slider"></span>
+      </label>
+    </div>
   </div>
 
   <div class="stats-row">
-    <div class="stat danger">
-      <div class="num" id="statBlocked">0</div>
-      <div class="lbl">Blocked</div>
-    </div>
-    <div class="stat">
-      <div class="num" id="statWeek">0</div>
-      <div class="lbl">This Week</div>
-    </div>
-    <div class="stat safe-s">
-      <div class="num" id="statToday">0</div>
-      <div class="lbl">Today</div>
-    </div>
+    <div class="stat danger"><div class="num" id="statBlocked">0</div><div class="lbl">Blocked</div></div>
+    <div class="stat"><div class="num" id="statWeek">0</div><div class="lbl">This Week</div></div>
+    <div class="stat safe-s"><div class="num" id="statToday">0</div><div class="lbl">Today</div></div>
   </div>
 
   <div class="section">
-    <div id="result" class="result-box">Analyzing current page...</div>
+    <div id="siteCard" class="site-card">
+      <div class="gauge-wrap">
+        <svg viewBox="0 0 64 64">
+          <circle class="gauge-bg" cx="32" cy="32" r="26"></circle>
+          <circle class="gauge-fg" id="gaugeArc" cx="32" cy="32" r="26" stroke-dasharray="163.36" stroke-dashoffset="163.36"></circle>
+        </svg>
+        <div class="gauge-num" id="gaugeNum">0%</div>
+      </div>
+      <div class="site-info">
+        <div class="site-verdict" id="resultTitle">Analyzing...</div>
+        <div class="site-host" id="resultHost">—</div>
+        <div class="site-reason" id="resultReason">Inspecting active tab</div>
+        <button id="quickTrustBtn" class="quick-trust">+ Trust this domain</button>
+      </div>
+    </div>
     <div id="contentSignals" class="signals-box"></div>
   </div>
 
   <div class="divider"></div>
 
   <div class="scan-row">
-    <input type="text" id="scanInput" placeholder="Paste any URL to scan..." />
+    <input type="text" id="scanInput" placeholder="Paste URL or bit.ly link to scan..." />
     <button id="scanBtn">Scan</button>
   </div>
   <div id="scanResult" class="scan-result"></div>
 
-  <div class="divider"></div>
-
   <div class="btn-row">
-    <button id="analysisBtn"   class="btn btn-analysis">View AI Analysis</button>
-    <button id="openDashboard" class="btn btn-dashboard">Open Dashboard</button>
-    <button id="reportBtn"     class="btn btn-report">Report This Site</button>
+    <button id="analysisBtn"   class="btn btn-analysis">View Full Security Report</button>
+    <button id="openDashboard" class="btn btn-dashboard">Dashboard</button>
+    <button id="reportBtn"     class="btn btn-report">Report Site</button>
+  </div>
+
+  <div class="footer-links">
+    <span id="footerHint">Right-click any link to scan</span>
+    <button id="testDemoBtn" class="link-btn">Test Protection →</button>
   </div>
 
   <script src="local_detector.js"></script>

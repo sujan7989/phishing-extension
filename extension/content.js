@@ -1,7 +1,12 @@
 /* ============================================================
- * PhishGuard Content Script (v2.0.0)
- * Runs at document_idle on http/https pages and reports
- * high-signal phishing indicators to the background worker.
+ * PhishGuard Content Script (v2.5.0)
+ * Layer 3 checks on loaded http/https pages:
+ *   1. Password fields
+ *   2. Cross-root-domain form actions (ignores same-org SSO)
+ *   3. Hidden/data/suspicious iframes
+ *   4. Scripts from suspicious TLDs (hostname suffix check)
+ *   5. Whole-word brand title spoofing
+ *   6. Anchor-text mismatch spoofing (displays paypal.com, links elsewhere)
  * ============================================================ */
 
 (function () {
@@ -27,12 +32,18 @@
     ".click", ".loan", ".fake", ".phish", ".zip", ".mov",
   ];
 
-  // Distinctive brands only (exclude generic words like "bank")
   const SPOOF_BRANDS = [
     "paypal", "amazon", "apple", "microsoft", "google",
     "facebook", "instagram", "netflix", "chase", "wellsfargo",
     "citibank", "coinbase", "binance", "metamask",
   ];
+
+  // Legitimate link-wrapping / redirect domains excluded from anchor-text warnings
+  const REDIRECT_WRAPPERS = new Set([
+    "google.com", "facebook.com", "t.co", "lnkd.in", "bit.ly",
+    "tinyurl.com", "outlook.com", "office.com", "safelinks.protection.outlook.com",
+    "urldefense.proofpoint.com", "sendgrid.net", "mailchi.mp",
+  ]);
 
   function getRootParts(hostname) {
     const h = (hostname || "").toLowerCase().replace(/\.+$/, "");
@@ -45,17 +56,60 @@
         root: `${parts[parts.length - 3]}.${last2}`,
       };
     }
-    return {
-      domain: parts[parts.length - 2],
-      root: last2,
-    };
+    return { domain: parts[parts.length - 2], root: last2 };
   }
 
   function escapeRegex(s) {
     return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   }
 
-  function analyzePage() {
+  function extractDisplayedDomain(text) {
+    const t = (text || "").trim();
+    if (!t || t.length > 180 || /\s/.test(t)) return null;
+    // Match URL-like or domain-like anchor text (e.g. "https://paypal.com" or "www.paypal.com/login")
+    const m = /^(?:https?:\/\/)?([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24})(?:[/:?#]|$)/i.exec(t);
+    if (!m) return null;
+    return m[1].toLowerCase();
+  }
+
+  function scanAnchorMismatches(highlightLinks) {
+    const anchors = document.querySelectorAll("a[href]");
+    let count = 0;
+    const sample = [];
+
+    for (const a of anchors) {
+      const href = (a.getAttribute("href") || "").trim();
+      if (!href || /^(#|\/|\?|javascript:|mailto:|tel:)/i.test(href)) continue;
+
+      const displayedHost = extractDisplayedDomain(a.textContent || "");
+      if (!displayedHost) continue;
+
+      try {
+        const hrefUrl = new URL(href, location.href);
+        if (hrefUrl.protocol !== "http:" && hrefUrl.protocol !== "https:") continue;
+
+        const { root: shownRoot } = getRootParts(displayedHost);
+        const { root: targetRoot } = getRootParts(hrefUrl.hostname);
+        if (!shownRoot || !targetRoot || shownRoot === targetRoot) continue;
+        if (REDIRECT_WRAPPERS.has(targetRoot) || REDIRECT_WRAPPERS.has(hrefUrl.hostname.toLowerCase())) continue;
+
+        count++;
+        if (sample.length < 3) sample.push(`${shownRoot} → ${targetRoot}`);
+
+        if (highlightLinks && a.style && !a.dataset?.phishguardFlagged) {
+          if (a.dataset) a.dataset.phishguardFlagged = "1";
+          a.style.outline = "2px dashed #c62828";
+          a.style.outlineOffset = "2px";
+          a.style.borderRadius = "3px";
+          a.title = `PhishGuard warning: text says "${shownRoot}" but links to "${hrefUrl.hostname}"`;
+        }
+      } catch (_) {}
+    }
+
+    return { count, sample };
+  }
+
+  function analyzePage(highlightLinks = true) {
     const signals = {};
     let riskScore = 0;
 
@@ -70,7 +124,7 @@
         riskScore += 10;
       }
 
-      // 2. Forms submitting to a DIFFERENT root domain (ignores same-org SSO subdomains)
+      // 2. Cross-root-domain form actions
       const forms = document.querySelectorAll("form");
       for (const form of forms) {
         const rawAction = (form.getAttribute("action") || "").trim();
@@ -87,7 +141,7 @@
         } catch (_) {}
       }
 
-      // 3. Hidden iframes (track count; only add risk weight if suspicious or paired with credential signals)
+      // 3. Hidden / data / suspicious iframes
       const iframes = document.querySelectorAll("iframe");
       let hiddenIframes = 0;
       let suspiciousHiddenIframes = 0;
@@ -120,7 +174,7 @@
         if (suspiciousHiddenIframes > 0) riskScore += 25;
       }
 
-      // 4. External scripts from suspicious TLDs (check actual hostname suffix, not substring!)
+      // 4. External scripts from suspicious TLDs
       const scripts = document.querySelectorAll("script[src]");
       let suspiciousScripts = 0;
       scripts.forEach((s) => {
@@ -139,24 +193,27 @@
         riskScore += 15;
       }
 
-      // 5. Whole-word brand spoofing in page title (only when password field present or mismatch)
+      // 5. Whole-word brand spoofing in page title
       const title = (document.title || "").toLowerCase();
       if (title) {
         for (const brand of SPOOF_BRANDS) {
           const re = new RegExp(`\\b${escapeRegex(brand)}\\b`, "i");
           if (re.test(title) && !pageDomain.includes(brand)) {
             signals.titleSpoofing = brand;
-            if (signals.hasPasswordField || signals.formActionMismatch) {
-              riskScore += 30;
-            } else {
-              riskScore += 10;
-            }
+            riskScore += (signals.hasPasswordField || signals.formActionMismatch) ? 30 : 10;
             break;
           }
         }
       }
 
-      // Only add minor hidden iframe risk when combined with credential/spoofing signals
+      // 6. Anchor-text mismatch spoofing
+      const anchorResult = scanAnchorMismatches(highlightLinks);
+      if (anchorResult.count > 0) {
+        signals.anchorMismatches = anchorResult.count;
+        signals.anchorSample = anchorResult.sample[0] || "";
+        riskScore += 20;
+      }
+
       if (hiddenIframes > 0 && suspiciousHiddenIframes === 0 && (signals.formActionMismatch || signals.titleSpoofing)) {
         riskScore += 10;
       }
@@ -170,9 +227,18 @@
         }).catch(() => {});
       }
     } catch (_) {
-      // Never interfere with normal page execution
+      // Never break host page behavior
     }
   }
 
-  analyzePage();
+  // Respect linkHighlightEnabled setting if storage is available (VM tests may not mock storage)
+  if (chrome.storage?.local?.get) {
+    chrome.storage.local.get({ settings: { enabled: true, contentAnalysisEnabled: true, linkHighlightEnabled: true } }, (res) => {
+      const s = res?.settings || {};
+      if (s.enabled === false || s.contentAnalysisEnabled === false) return;
+      analyzePage(s.linkHighlightEnabled !== false);
+    });
+  } else {
+    analyzePage(true);
+  }
 })();

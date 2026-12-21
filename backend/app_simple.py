@@ -20,42 +20,30 @@ except ImportError:
 
 try:
     from backend.detector import (
-        BRANDS,
-        PHISHING_THRESHOLD,
-        SAFE_DOMAINS,
-        SUSPICIOUS_TLDS,
-        TYPOSQUAT_MAP,
         detect_phishing,
-        get_domain_age_days,
-        get_root_domain,
-        is_safe_domain,
-        is_typosquat,
+        detect_phishing_detailed,
+        expand_short_url,
+        get_threat_feed_count,
+        is_shortener_url,
+        maybe_refresh_threat_feed,
         normalize_url,
     )
 except ImportError:
     from detector import (
-        BRANDS,
-        PHISHING_THRESHOLD,
-        SAFE_DOMAINS,
-        SUSPICIOUS_TLDS,
-        TYPOSQUAT_MAP,
         detect_phishing,
-        get_domain_age_days,
-        get_root_domain,
-        is_safe_domain,
-        is_typosquat,
+        detect_phishing_detailed,
+        expand_short_url,
+        get_threat_feed_count,
+        is_shortener_url,
+        maybe_refresh_threat_feed,
         normalize_url,
     )
 
 app = Flask(__name__)
 
-# Respect a single reverse-proxy hop (Render) for accurate client IP rate limiting
 if ProxyFix is not None:
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
-# ─────────────────────────────────────────────
-# CORS — allow Chrome/Edge extensions & known API origins
-# ─────────────────────────────────────────────
 CORS(app, resources={r"/*": {"origins": [
     "chrome-extension://*",
     "http://127.0.0.1:5000",
@@ -64,9 +52,6 @@ CORS(app, resources={r"/*": {"origins": [
     "https://phishguard-api.onrender.com",
 ]}})
 
-# ─────────────────────────────────────────────
-# RATE LIMITING — 60 requests/minute per IP
-# ─────────────────────────────────────────────
 limiter = Limiter(
     get_remote_address,
     app=app,
@@ -74,28 +59,22 @@ limiter = Limiter(
     storage_uri="memory://",
 )
 
-# ─────────────────────────────────────────────
-# VIRUSTOTAL CONFIG (with 15-min bounded TTL cache)
-# Set VT_API_KEY env variable on Render dashboard
-# Free tier: 4 requests/minute, 500/day
-# ─────────────────────────────────────────────
+ENABLE_THREAT_FEED = os.environ.get("ENABLE_THREAT_FEED", "1") != "0"
 VT_API_KEY = os.environ.get("VT_API_KEY", "")
 _VT_CACHE_TTL = 15 * 60
 _VT_CACHE_MAX = 512
 _vt_cache = OrderedDict()
 _vt_lock = threading.Lock()
 
-# Reports storage (next to this file, capped to prevent disk exhaustion)
 _REPORTS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports.json")
 _MAX_REPORTS = 1000
 _reports_lock = threading.Lock()
 
+if ENABLE_THREAT_FEED:
+    maybe_refresh_threat_feed()
+
 
 def virustotal_check(url):
-    """
-    Query VirusTotal URL scan API v3 with TTL caching.
-    Returns dict with engines_detected, engines_total, vt_link, stats or error.
-    """
     if not VT_API_KEY:
         return {"error": "VirusTotal API key not configured"}
 
@@ -173,18 +152,17 @@ def _save_report(entry):
             json.dump(reports, f, indent=2)
 
 
-# ─────────────────────────────────────────────
-# ROUTES
-# ─────────────────────────────────────────────
-
 @app.route("/")
 @app.route("/health")
 def home():
+    if ENABLE_THREAT_FEED:
+        maybe_refresh_threat_feed()
     return jsonify({
-        "status":        "success",
-        "message":       "✅ PhishGuard API is running",
-        "version":       "2.1.0",
-        "vt_configured": bool(VT_API_KEY),
+        "status":            "success",
+        "message":           "✅ PhishGuard API is running",
+        "version":           "2.2.0",
+        "vt_configured":     bool(VT_API_KEY),
+        "threat_feed_count": get_threat_feed_count(),
     })
 
 
@@ -204,21 +182,62 @@ def predict():
     if err:
         return jsonify({"status": "error", "message": err}), 400
 
+    if ENABLE_THREAT_FEED:
+        maybe_refresh_threat_feed()
+
     try:
-        is_phishing, probability, reasons, features = detect_phishing(url)
-        prediction = "phishing" if is_phishing else "legitimate"
-        reason = "; ".join(reasons[:3])
+        res = detect_phishing_detailed(url, include_domain_age=True, check_feed=ENABLE_THREAT_FEED)
+        prediction = "phishing" if res["is_phishing"] else "legitimate"
+        reason = "; ".join(res["reasons"][:3])
         return jsonify({
             "status":      "success",
             "url":         url,
             "prediction":  prediction,
-            "probability": probability,
+            "probability": res["probability"],
+            "raw_score":   res["raw_score"],
             "reason":      reason,
-            "reasons":     reasons,
-            "features":    features,
+            "reasons":     res["reasons"],
+            "features":    res["features"],
+            "breakdown":   res["breakdown"],
+            "is_shortener": is_shortener_url(normalized),
         })
     except Exception:
         return jsonify({"status": "error", "message": "Analysis failed"}), 500
+
+
+@app.route("/expand", methods=["POST"])
+@limiter.limit("20 per minute")
+def expand_route():
+    data = request.get_json(silent=True) or {}
+    raw_url = data.get("url")
+    url = raw_url.strip() if isinstance(raw_url, str) else ""
+
+    normalized, err = normalize_url(url)
+    if err:
+        return jsonify({"status": "error", "message": err}), 400
+
+    exp = expand_short_url(normalized)
+    if "error" in exp:
+        return jsonify({"status": "error", "message": exp["error"]}), 400
+
+    target = exp["final_url"]
+    if ENABLE_THREAT_FEED:
+        maybe_refresh_threat_feed()
+    res = detect_phishing_detailed(target, include_domain_age=True, check_feed=ENABLE_THREAT_FEED)
+    return jsonify({
+        "status":       "success",
+        "original_url": exp["original_url"],
+        "final_url":    target,
+        "hops":         exp["hops"],
+        "expanded":     exp["expanded"],
+        "prediction":   "phishing" if res["is_phishing"] else "legitimate",
+        "probability":  res["probability"],
+        "raw_score":    res["raw_score"],
+        "reason":       "; ".join(res["reasons"][:3]),
+        "reasons":      res["reasons"],
+        "features":     res["features"],
+        "breakdown":    res["breakdown"],
+    })
 
 
 @app.route("/report", methods=["POST"])
@@ -272,5 +291,5 @@ def not_found(e):
 
 
 if __name__ == "__main__":
-    print("✅ PhishGuard v2.1.0 running on http://127.0.0.1:5000")
+    print("✅ PhishGuard v2.2.0 running on http://127.0.0.1:5000")
     app.run(debug=False, host="127.0.0.1", port=5000)

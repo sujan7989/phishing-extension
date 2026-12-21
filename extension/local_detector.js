@@ -1,10 +1,7 @@
 /* ============================================================
- * PhishGuard Local Detection Engine (v2.0.0)
- * Mirrors backend/detector.py for accurate offline & instant
- * client-side detection. Usable in:
- *   - Chrome MV3 service worker (importScripts)
- *   - Extension popup / pages (<script>)
- *   - Node.js unit tests (module.exports)
+ * PhishGuard Local Detection Engine (v2.5.0)
+ * Mirrors backend/detector.py with exact score attribution
+ * (`breakdown`), Unicode homograph detection, and shortener check.
  * ============================================================ */
 
 (function (global) {
@@ -15,6 +12,7 @@
   const DEFAULT_SETTINGS = {
     enabled: true,
     contentAnalysisEnabled: true,
+    linkHighlightEnabled: true,
     notificationsEnabled: true,
     autoCloseWarning: true,
     autoCloseSeconds: 15,
@@ -23,10 +21,7 @@
 
   const PHISHING_THRESHOLD = 55;
 
-  // NOTE: Do NOT add shared user-content hosts (github.io, vercel.app,
-  // netlify.app, onrender.com, pages.dev, etc.) to SAFE_DOMAINS.
   const SAFE_DOMAINS = [
-    // Core tech & search
     "google.com", "google.co.in", "google.co.uk", "google.com.au",
     "googleapis.com", "googleusercontent.com", "gstatic.com",
     "youtube.com", "youtu.be", "facebook.com", "fb.com", "twitter.com", "x.com",
@@ -43,18 +38,15 @@
     "stripe.com", "stripe.dev", "auth0.com", "okta.com",
     "twitch.tv", "discord.com", "discord.gg", "spotify.com",
     "pinterest.com", "tumblr.com", "quora.com", "medium.com",
-    // News & media
     "nytimes.com", "bbc.com", "bbc.co.uk", "cnn.com", "reuters.com",
     "theguardian.com", "ndtv.com", "timesofindia.com", "thehindu.com",
     "indiatimes.com", "hindustantimes.com", "indianexpress.com",
     "techcrunch.com", "theverge.com", "wired.com", "arstechnica.com",
-    // Productivity & cloud
     "office.com", "live.com", "outlook.com", "hotmail.com", "gmail.com",
     "cloudflare.com", "cloudflare.net", "amazonaws.com", "azure.com",
     "heroku.com", "ilovepdf.com", "smallpdf.com", "canva.com", "figma.com",
     "notion.so", "notion.com", "linear.app", "trello.com", "slack.com",
     "slack-edge.com", "atlassian.com", "jira.com", "confluence.com",
-    // Dev & learning
     "npmjs.com", "pypi.org", "docker.com", "vercel.com", "netlify.com",
     "digitalocean.com", "render.com", "railway.app", "fly.io", "supabase.com",
     "mongodb.com", "postgresql.org", "mysql.com", "mozilla.org",
@@ -62,15 +54,12 @@
     "nodejs.org", "python.org", "leetcode.com", "hackerrank.com",
     "coursera.org", "udemy.com", "edx.org", "khanacademy.org",
     "arxiv.org", "ieee.org", "acm.org",
-    // Shopping & finance
     "flipkart.com", "myntra.com", "snapdeal.com", "paytm.com", "phonepe.com",
     "gpay.com", "razorpay.com", "visa.com", "mastercard.com",
     "bankofamerica.com", "chase.com", "wellsfargo.com", "citibank.com",
     "hsbc.com", "barclays.co.uk", "hdfcbank.com", "icicibank.com",
     "sbi.co.in", "axisbank.com", "kotak.com",
-    // Gaming & entertainment
     "steampowered.com", "epicgames.com", "imdb.com", "goodreads.com",
-    // Email & hosting
     "icloud.com", "protonmail.com", "proton.me", "tutanota.com", "tuta.com",
     "godaddy.com", "namecheap.com", "bluehost.com",
   ];
@@ -99,6 +88,11 @@
     "top", "click", "loan", "work", "date", "racing", "download",
     "stream", "gdn", "bid", "win", "men", "accountant", "zip",
     "mov", "sbs", "cfd", "cyou", "icu", "monster",
+  ]);
+
+  const SHORTENER_DOMAINS = new Set([
+    "bit.ly", "tinyurl.com", "t.co", "is.gd", "rebrand.ly",
+    "cutt.ly", "shorturl.at", "ow.ly", "rb.gy", "v.gd",
   ]);
 
   const BRANDS = [
@@ -218,6 +212,19 @@
     return !/^https?:\/\//i.test(rawUrl.trim());
   }
 
+  function isShortenerUrl(rawUrl) {
+    try {
+      const host = new URL(rawUrl).hostname.toLowerCase().replace(/^www\./, "");
+      return SHORTENER_DOMAINS.has(host);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function hasNonAsciiHomograph(hostname) {
+    return /[^\x00-\x7f]/.test(hostname || "");
+  }
+
   function extractDomainParts(hostname) {
     const h = (hostname || "").toLowerCase().replace(/\.+$/, "").replace(/^\[|\]$/g, "");
     if (!h || isIpLiteral(h)) return { subdomain: "", domain: h, suffix: "" };
@@ -293,7 +300,6 @@
     let s1 = a;
     let s2 = b;
     if (Math.abs(s1.length - s2.length) > 1) return false;
-
     if (s1.length === s2.length) {
       const diffs = [];
       for (let i = 0; i < s1.length; i++) {
@@ -306,7 +312,6 @@
       }
       return false;
     }
-
     if (s1.length > s2.length) {
       const tmp = s1;
       s1 = s2;
@@ -332,18 +337,15 @@
   function isTyposquat(domain) {
     const d = (domain || "").toLowerCase();
     if (!d || BRANDS.includes(d) || NON_TYPO_WORDS.has(d)) return null;
-
     for (const [brand, typos] of Object.entries(TYPOSQUAT_MAP)) {
       if (typos.includes(d)) return brand;
     }
-
     const normD = normalizeConfusables(d);
     for (const brand of BRANDS) {
       if (brand.length >= 5 && normD === normalizeConfusables(brand) && d !== brand) {
         return brand;
       }
     }
-
     for (const brand of EDIT_DISTANCE_BRANDS) {
       if (isDamerauDistOne(d, brand)) return brand;
     }
@@ -377,7 +379,6 @@
     const d = (domain || "").toLowerCase();
     if (!d || BRANDS.includes(d)) return null;
     const domTokens = tokenize(d);
-
     if (domTokens.length >= 2) {
       for (const brand of BRANDS) {
         if (domTokens.includes(brand)) {
@@ -388,7 +389,6 @@
         }
       }
     }
-
     for (const brand of BRANDS) {
       if (brand.length >= 5 && (d.startsWith(brand) || d.endsWith(brand)) && d !== brand) {
         const remainder = d.replace(brand, "").replace(/^-+|-+$/g, "");
@@ -407,7 +407,6 @@
     const u = (typeof rawUrl === "string" ? rawUrl : "").trim();
     if (!u) return { url: null, error: "Empty URL" };
     if (u.length > 2048) return { url: null, error: "URL too long" };
-
     if (u.includes("://")) {
       const scheme = u.split("://", 1)[0].toLowerCase();
       if (scheme !== "http" && scheme !== "https") {
@@ -415,7 +414,6 @@
       }
       return { url: u, error: null };
     }
-
     const colonIdx = u.indexOf(":");
     const slashIdx = u.indexOf("/");
     if (colonIdx !== -1 && (slashIdx === -1 || colonIdx < slashIdx)) {
@@ -424,7 +422,6 @@
         return { url: null, error: `Unsupported URL scheme (${prefix})` };
       }
     }
-
     return { url: "http://" + u, error: null };
   }
 
@@ -439,6 +436,7 @@
       "Brand Spoofing": signals.brand || "None",
       "Fake Domain Embed": signals.embed || "None",
       "Typosquatting": signals.typo || "None",
+      "Threat Feed Match": signals.feed || "No",
       "Hyphens in Domain": signals.hyphens || "0",
       "Subdomain Depth": signals.subDepth || "0",
       "Encoded Chars (%xx)": signals.encoded || "0",
@@ -453,13 +451,17 @@
     const raw = typeof rawUrl === "string" ? rawUrl.trim() : "";
     const { url: normalized, error } = normalizeUrl(raw);
     if (error || !normalized) {
+      const reason = error || "Invalid URL";
       return {
         isPhishing: true,
         prediction: "phishing",
         probability: 90,
-        reason: error || "Invalid URL",
-        reasons: [error || "Invalid URL"],
+        rawScore: 90,
+        reason,
+        reasons: [reason],
+        breakdown: [{ signal: "Invalid URL", detail: reason, points: 90, severity: "high" }],
         features: buildFeatures(raw, "", {}, 90, true),
+        isShortener: false,
       };
     }
 
@@ -471,9 +473,12 @@
         isPhishing: true,
         prediction: "phishing",
         probability: 90,
+        rawScore: 90,
         reason: "Malformed URL",
         reasons: ["Malformed URL"],
+        breakdown: [{ signal: "Malformed URL", detail: "Unable to parse URL", points: 90, severity: "high" }],
         features: buildFeatures(raw, "", {}, 90, true),
+        isShortener: false,
       };
     }
 
@@ -483,15 +488,19 @@
     const rawAuthority = rawAfterScheme.split(/[/?#]/, 1)[0];
     const hasAtInAuthority = rawAuthority.includes("@") || Boolean(parsed.username);
     const pathAndQuery = `${parsed.pathname || ""} ${parsed.search || ""}`.toLowerCase();
+    const shortener = isShortenerUrl(normalized);
 
     if (isLoopbackHost(hostname)) {
       return {
         isPhishing: false,
         prediction: "legitimate",
         probability: 0,
+        rawScore: 0,
         reason: "Local development host — no threats detected",
         reasons: ["Local development host — no threats detected"],
+        breakdown: [],
         features: buildFeatures(raw, scheme, {}, 0, false),
+        isShortener: false,
       };
     }
 
@@ -500,177 +509,167 @@
         isPhishing: false,
         prediction: "legitimate",
         probability: 0,
+        rawScore: 0,
         reason: "Trusted domain — no threats detected",
         reasons: ["Trusted domain — no threats detected"],
+        breakdown: [],
         features: buildFeatures(raw, scheme, {}, 0, false),
+        isShortener: false,
       };
     }
 
     const { subdomain, domain, suffix } = extractDomainParts(hostname);
     const ipLiteral = isIpLiteral(hostname);
+    const rawHostOnly = rawAuthority.split("@").pop().split(":")[0].replace(/^\[|\]$/g, "");
 
     let score = 0;
     const reasons = [];
     const signals = {};
+    const breakdown = [];
     const keywordHits = [];
 
-    // 1. IP address as host
+    function add(points, signal, detail, severity = "medium") {
+      score += points;
+      if (detail) reasons.push(detail);
+      breakdown.push({ signal, detail: detail || signal, points, severity });
+    }
+
     if (ipLiteral) {
       if (isPrivateIp(hostname)) {
-        score += 35;
-        reasons.push("Uses a private IP address instead of a domain name");
         signals.ip = "Yes (Private IP)";
+        add(35, "IP Address as Host", "Uses a private IP address instead of a domain name", "medium");
       } else {
-        score += 55;
-        reasons.push("Uses a public IP address instead of a domain name");
         signals.ip = "Yes";
+        add(55, "IP Address as Host", "Uses a public IP address instead of a domain name", "high");
       }
     }
 
-    // 2. Suspicious TLD
     if (!ipLiteral && SUSPICIOUS_TLDS.has(suffix)) {
-      score += 35;
-      reasons.push(`Suspicious domain extension (.${suffix})`);
       signals.tld = `.${suffix}`;
+      add(35, "Suspicious TLD", `Suspicious domain extension (.${suffix})`, "medium");
     }
 
-    // 3. Brand spoofing (subdomain or compound domain)
     const brandSub = !ipLiteral ? findBrandInSubdomain(subdomain, domain) : null;
     const brandDom = !ipLiteral ? findBrandInDomain(domain) : null;
     if (brandSub) {
-      score += 45;
-      reasons.push(`Brand '${brandSub}' used in subdomain to spoof real site`);
       signals.brand = brandSub;
+      add(45, "Brand Spoofing", `Brand '${brandSub}' used in subdomain to spoof real site`, "high");
     } else if (brandDom) {
-      score += 55;
-      reasons.push(`Brand '${brandDom}' impersonated inside domain '${domain}'`);
       signals.brand = brandDom;
+      add(55, "Brand Spoofing", `Brand '${brandDom}' impersonated inside domain '${domain}'`, "high");
     }
 
-    // 4. Fake domain embed
     const fakeEmbed = !ipLiteral ? findFakeDomainEmbed(subdomain) : null;
     if (fakeEmbed) {
-      score += 50;
-      reasons.push(`Fake domain '${fakeEmbed}' detected`);
       signals.embed = fakeEmbed;
+      add(50, "Fake Domain Embed", `Fake domain '${fakeEmbed}' detected`, "high");
     }
 
-    // 5. Typosquatting
     const typoBrand = !ipLiteral ? isTyposquat(domain) : null;
     if (typoBrand) {
-      score += 55;
-      reasons.push(`Domain '${domain}' looks like a typo of '${typoBrand}' (typosquatting)`);
       signals.typo = `Looks like '${typoBrand}'`;
+      add(55, "Typosquatting", `Domain '${domain}' looks like a typo of '${typoBrand}' (typosquatting)`, "high");
     }
 
-    // 6. Punycode / IDN homograph
     if (hostname.replace(/^\[|\]$/g, "").split(".").some((lbl) => lbl.startsWith("xn--"))) {
-      score += 35;
-      reasons.push("Contains punycode (xn--) domain label — possible lookalike attack");
-      signals.punycode = "Yes";
+      signals.punycode = "Yes (Punycode)";
+      add(35, "Punycode / IDN", "Contains punycode (xn--) domain label — possible lookalike attack", "medium");
+    } else if (hasNonAsciiHomograph(rawHostOnly)) {
+      signals.punycode = "Yes (Unicode IDN)";
+      add(35, "Punycode / IDN", "Contains non-ASCII Unicode characters in domain — possible homograph attack", "medium");
     }
 
-    // 7. Phishing keywords (hostname weighted > path)
     const hostLower = `${subdomain}.${domain}`.toLowerCase();
     const hostTokens = new Set(tokenize(hostLower));
     const pathTokens = new Set(tokenize(pathAndQuery));
-    const hostKwHits = [];
-    for (const kw of HOST_PHISHING_KEYWORDS) {
-      if (hostTokens.has(kw) || (kw.length >= 6 && hostLower.includes(kw))) {
-        hostKwHits.push(kw);
-      }
-    }
-    const pathKwHits = [];
-    for (const kw of PATH_PHISHING_KEYWORDS) {
-      if ((pathTokens.has(kw) || (kw.includes("-") && pathAndQuery.includes(kw))) && !hostKwHits.includes(kw)) {
-        pathKwHits.push(kw);
-      }
-    }
+    const hostKwHits = HOST_PHISHING_KEYWORDS.filter(
+      (kw) => hostTokens.has(kw) || (kw.length >= 6 && hostLower.includes(kw))
+    );
+    const pathKwHits = PATH_PHISHING_KEYWORDS.filter(
+      (kw) => (pathTokens.has(kw) || (kw.includes("-") && pathAndQuery.includes(kw))) && !hostKwHits.includes(kw)
+    );
     if (hostKwHits.length) {
-      score += Math.min(20 + (hostKwHits.length - 1) * 10, 40);
       keywordHits.push(...hostKwHits);
-      reasons.push(`Phishing keywords in domain: ${hostKwHits.slice(0, 4).join(", ")}`);
+      add(
+        Math.min(20 + (hostKwHits.length - 1) * 10, 40),
+        "Domain Keywords",
+        `Phishing keywords in domain: ${hostKwHits.slice(0, 4).join(", ")}`,
+        "medium"
+      );
     }
     if (pathKwHits.length) {
-      score += Math.min(15 + (pathKwHits.length - 1) * 5, 25);
       keywordHits.push(...pathKwHits);
-      reasons.push(`Suspicious keywords in path: ${pathKwHits.slice(0, 4).join(", ")}`);
+      add(
+        Math.min(15 + (pathKwHits.length - 1) * 5, 25),
+        "Path Keywords",
+        `Suspicious keywords in path: ${pathKwHits.slice(0, 4).join(", ")}`,
+        "low"
+      );
     }
     if (keywordHits.length) {
       signals.keywords = [...new Set(keywordHits)].join(", ").slice(0, 80);
     }
 
-    // 8. @ symbol in authority ONLY (ignores youtube.com/@handle, medium.com/@author)
     if (hasAtInAuthority) {
-      score += 55;
-      reasons.push("URL authority contains '@' symbol (browser obfuscation trick)");
       signals.at = "Yes";
+      add(55, "Has @ Symbol", "URL authority contains '@' symbol (browser obfuscation trick)", "high");
     }
 
-    // 9. Hyphens in domain + subdomain
-    const hyphenCount = !ipLiteral ? ((`${domain}${subdomain}`.match(/-/g) || []).length) : 0;
+    const hyphenCount = !ipLiteral ? (`${domain}${subdomain}`.match(/-/g) || []).length : 0;
     signals.hyphens = String(hyphenCount);
     if (hyphenCount >= 4) {
-      score += 25;
-      reasons.push(`Domain has ${hyphenCount} hyphens (common in phishing)`);
+      add(25, "Hyphens in Domain", `Domain has ${hyphenCount} hyphens (common in phishing)`, "medium");
     } else if (hyphenCount >= 3) {
-      score += 18;
-      reasons.push(`Domain has ${hyphenCount} hyphens (common in phishing)`);
+      add(18, "Hyphens in Domain", `Domain has ${hyphenCount} hyphens (common in phishing)`, "low");
     } else if (hyphenCount >= 2) {
-      score += 10;
+      add(10, "Hyphens in Domain", `Domain has ${hyphenCount} hyphens`, "low");
     }
 
-    // 10. Subdomain depth
     const subParts = !ipLiteral ? subdomain.split(".").filter(Boolean) : [];
     signals.subDepth = String(subParts.length);
     if (subParts.length >= 4) {
-      score += 20;
-      reasons.push(`Excessive subdomains (${subParts.length}) used to hide real domain`);
+      add(20, "Subdomain Depth", `Excessive subdomains (${subParts.length}) used to hide real domain`, "medium");
     } else if (subParts.length >= 3) {
-      score += 10;
+      add(10, "Subdomain Depth", `${subParts.length} subdomain levels detected`, "low");
     }
 
-    // 11. Long URL
     if (raw.length > 300) {
-      score += 15;
-      reasons.push(`Unusually long URL (${raw.length} chars)`);
+      add(15, "URL Length", `Unusually long URL (${raw.length} chars)`, "low");
     } else if (raw.length > 200) {
-      score += 8;
+      add(8, "URL Length", `Long URL (${raw.length} chars)`, "low");
     }
 
-    // 12. Encoded characters
     const hexCount = (raw.match(/%[0-9a-fA-F]{2}/g) || []).length;
     signals.encoded = String(hexCount);
     if (hexCount > 15) {
-      score += 15;
-      reasons.push(`Many encoded characters (${hexCount}) hiding real content`);
+      add(15, "Encoded Chars (%xx)", `Many encoded characters (${hexCount}) hiding real content`, "low");
     } else if (hexCount > 8) {
-      score += 8;
+      add(8, "Encoded Chars (%xx)", `${hexCount} percent-encoded characters`, "low");
     }
 
-    // 13. No HTTPS
     if (scheme !== "https") {
-      score += 8;
-      reasons.push("Not using HTTPS (insecure connection)");
+      add(8, "Uses HTTPS", "Not using HTTPS (insecure connection)", "low");
     }
 
-    // 14. Numeric domain
     if (!ipLiteral && domain && /^\d+$/.test(domain)) {
-      score += 25;
-      reasons.push("Domain is purely numeric");
+      add(25, "Numeric Domain", "Domain is purely numeric", "medium");
     }
 
     const probability = Math.min(score, 100);
     const isPhishing = score >= PHISHING_THRESHOLD;
     if (!reasons.length) reasons.push("No suspicious patterns detected");
+    breakdown.sort((a, b) => b.points - a.points);
 
     return {
       isPhishing,
       prediction: isPhishing ? "phishing" : "legitimate",
       probability,
+      rawScore: score,
       reason: reasons.slice(0, 3).join("; "),
       reasons,
+      breakdown,
       features: buildFeatures(raw, scheme, signals, probability, isPhishing),
+      isShortener: shortener,
     };
   }
 
@@ -690,10 +689,12 @@
     PHISHING_THRESHOLD,
     SAFE_DOMAINS,
     SUSPICIOUS_TLDS,
+    SHORTENER_DOMAINS,
     BRANDS,
     extractDomainParts,
     getRootDomain,
     isSafeDomain,
+    isShortenerUrl,
     isLoopbackHost,
     isInternalUrl,
     isTyposquat,

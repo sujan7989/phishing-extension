@@ -1,0 +1,40 @@
+name: PhishGuard CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install backend dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Python unit & Flask API tests
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Run Extension JS tests & security checks
+        run: node --test tests/test_extension.js
+
+      - name: Package extension ZIP artifact
+        run: |
+          cd extension
+          zip -r ../phishguard-extension.zip . -x "README_EXTENSION.md"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phishguard-extension
+          path: phishguard-extension.zip
