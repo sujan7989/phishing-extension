@@ -38,8 +38,9 @@ const CONTENT_BLOCK_THRESHOLD = 65;
 const recentChecks = new Map();
 const DEDUP_MS = 3000;
 
-// Serialized storage write queue to avoid racing read-modify-write on phishingHistory
+// Serialized storage write queues to avoid racing read-modify-write
 let historyQueue = Promise.resolve();
+let recordQueue = Promise.resolve();
 
 // ── Settings ──────────────────────────────────────────────────
 function getSettings() {
@@ -156,42 +157,50 @@ function makeDetectionId() {
 }
 
 function saveDetectionRecord(id, record) {
-  return new Promise((resolve) => {
-    chrome.storage.local.get({ detectionRecords: {} }, (res) => {
-      const records = res.detectionRecords && typeof res.detectionRecords === "object"
-        ? { ...res.detectionRecords }
-        : {};
-      records[id] = { ...record, id, savedAt: Date.now() };
+  recordQueue = recordQueue.then(
+    () =>
+      new Promise((resolve) => {
+        chrome.storage.local.get({ detectionRecords: {} }, (res) => {
+          const records = res.detectionRecords && typeof res.detectionRecords === "object"
+            ? { ...res.detectionRecords }
+            : {};
+          records[id] = { ...record, id, savedAt: Date.now() };
 
-      // Prune oldest records past limit
-      const entries = Object.entries(records).sort(
-        (a, b) => (b[1].savedAt || 0) - (a[1].savedAt || 0)
-      );
-      const pruned = Object.fromEntries(entries.slice(0, MAX_DETECTION_CACHE));
+          // Prune oldest records past limit
+          const entries = Object.entries(records).sort(
+            (a, b) => (b[1].savedAt || 0) - (a[1].savedAt || 0)
+          );
+          const pruned = Object.fromEntries(entries.slice(0, MAX_DETECTION_CACHE));
 
-      chrome.storage.local.set({ detectionRecords: pruned, lastDetection: records[id] }, resolve);
-    });
-  });
+          chrome.storage.local.set({ detectionRecords: pruned, lastDetection: records[id] }, resolve);
+        });
+      })
+  ).catch(() => {});
+  return recordQueue;
 }
 
 function updateDetectionRecord(id, patch) {
-  return new Promise((resolve) => {
-    chrome.storage.local.get({ detectionRecords: {}, lastDetection: null }, (res) => {
-      const records = res.detectionRecords && typeof res.detectionRecords === "object"
-        ? { ...res.detectionRecords }
-        : {};
-      if (!records[id]) {
-        resolve();
-        return;
-      }
-      records[id] = { ...records[id], ...patch };
-      const update = { detectionRecords: records };
-      if (res.lastDetection && res.lastDetection.id === id) {
-        update.lastDetection = records[id];
-      }
-      chrome.storage.local.set(update, resolve);
-    });
-  });
+  recordQueue = recordQueue.then(
+    () =>
+      new Promise((resolve) => {
+        chrome.storage.local.get({ detectionRecords: {}, lastDetection: null }, (res) => {
+          const records = res.detectionRecords && typeof res.detectionRecords === "object"
+            ? { ...res.detectionRecords }
+            : {};
+          if (!records[id]) {
+            resolve();
+            return;
+          }
+          records[id] = { ...records[id], ...patch };
+          const update = { detectionRecords: records };
+          if (res.lastDetection && res.lastDetection.id === id) {
+            update.lastDetection = records[id];
+          }
+          chrome.storage.local.set(update, resolve);
+        });
+      })
+  ).catch(() => {});
+  return recordQueue;
 }
 
 function clampPct(n) {

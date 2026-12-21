@@ -61,6 +61,9 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     if (pieChart) {
       pieChart.options.plugins.legend.labels.color = textColor;
+      if (pieChart.data.datasets?.[0]) {
+        pieChart.data.datasets[0].borderColor = isDark() ? "#1e2128" : "#fff";
+      }
       pieChart.update();
     }
   }
